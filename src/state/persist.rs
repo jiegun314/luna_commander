@@ -1,0 +1,575 @@
+use crate::state::pane::{PaneState, SortColumn, SortOrder, TabState};
+use crate::state::{AppState, PaneSide};
+use serde::{Deserialize, Serialize};
+use std::fs::OpenOptions;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+pub const CURRENT_SCHEMA_VERSION: u32 = 1;
+pub const STATE_FILENAME: &str = "state.json";
+const TEMP_STATE_FILENAME: &str = "state.json.tmp";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum PersistedPaneSide {
+    #[default]
+    Left,
+    Right,
+}
+
+impl From<PaneSide> for PersistedPaneSide {
+    fn from(side: PaneSide) -> Self {
+        match side {
+            PaneSide::Left => Self::Left,
+            PaneSide::Right => Self::Right,
+        }
+    }
+}
+
+impl From<PersistedPaneSide> for PaneSide {
+    fn from(side: PersistedPaneSide) -> Self {
+        match side {
+            PersistedPaneSide::Left => Self::Left,
+            PersistedPaneSide::Right => Self::Right,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum PersistedSortColumn {
+    #[default]
+    Name,
+    Size,
+    Modified,
+}
+
+impl From<SortColumn> for PersistedSortColumn {
+    fn from(col: SortColumn) -> Self {
+        match col {
+            SortColumn::Name => Self::Name,
+            SortColumn::Size => Self::Size,
+            SortColumn::Modified => Self::Modified,
+        }
+    }
+}
+
+impl From<PersistedSortColumn> for SortColumn {
+    fn from(col: PersistedSortColumn) -> Self {
+        match col {
+            PersistedSortColumn::Name => Self::Name,
+            PersistedSortColumn::Size => Self::Size,
+            PersistedSortColumn::Modified => Self::Modified,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PersistedTab {
+    pub path: PathBuf,
+    pub sort_column: PersistedSortColumn,
+    pub sort_ascending: bool,
+    pub filter_text: String,
+    pub show_hidden: bool,
+}
+
+impl Default for PersistedTab {
+    fn default() -> Self {
+        Self {
+            path: PathBuf::from("/"),
+            sort_column: PersistedSortColumn::Name,
+            sort_ascending: true,
+            filter_text: String::new(),
+            show_hidden: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct PersistedPane {
+    pub tabs: Vec<PersistedTab>,
+    pub active_tab: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ColumnWidths {
+    pub name: f32,
+    pub size: f32,
+    pub modified: f32,
+}
+
+impl Default for ColumnWidths {
+    fn default() -> Self {
+        Self {
+            name: 260.0,
+            size: 85.0,
+            modified: 135.0,
+        }
+    }
+}
+
+impl ColumnWidths {
+    pub fn clamped(self) -> Self {
+        Self {
+            name: self.name.clamp(120.0, 1200.0),
+            size: self.size.clamp(50.0, 400.0),
+            modified: self.modified.clamp(80.0, 500.0),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum ThemeMode {
+    #[default]
+    Dark,
+    Light,
+}
+
+pub const DEFAULT_FILE_LIST_FONT_SIZE: f32 = 14.0;
+pub const MIN_FILE_LIST_FONT_SIZE: f32 = 11.0;
+pub const MAX_FILE_LIST_FONT_SIZE: f32 = 24.0;
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Preferences {
+    pub show_hidden_default: bool,
+    pub confirm_trash: bool,
+    pub watch_debounce_ms: u64,
+    pub theme_mode: ThemeMode,
+    pub sidebar_open: bool,
+    pub file_list_font_size: f32,
+}
+
+impl Default for Preferences {
+    fn default() -> Self {
+        Self {
+            show_hidden_default: false,
+            confirm_trash: true,
+            watch_debounce_ms: 200,
+            theme_mode: ThemeMode::Dark,
+            sidebar_open: true,
+            file_list_font_size: DEFAULT_FILE_LIST_FONT_SIZE,
+        }
+    }
+}
+
+impl Preferences {
+    pub fn clamped(self) -> Self {
+        let font_size = if self.file_list_font_size.is_finite() {
+            self.file_list_font_size
+                .clamp(MIN_FILE_LIST_FONT_SIZE, MAX_FILE_LIST_FONT_SIZE)
+        } else {
+            DEFAULT_FILE_LIST_FONT_SIZE
+        };
+        Self {
+            show_hidden_default: self.show_hidden_default,
+            confirm_trash: self.confirm_trash,
+            watch_debounce_ms: self.watch_debounce_ms.clamp(50, 2000),
+            theme_mode: self.theme_mode,
+            sidebar_open: self.sidebar_open,
+            file_list_font_size: font_size,
+        }
+    }
+}
+
+/// Serializable snapshot of persistent application state (excludes transient session state).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PersistedAppState {
+    pub schema_version: u32,
+    pub active_side: PersistedPaneSide,
+    pub left_pane: PersistedPane,
+    pub right_pane: PersistedPane,
+    pub column_widths: ColumnWidths,
+    pub preferences: Preferences,
+}
+
+impl Default for PersistedAppState {
+    fn default() -> Self {
+        Self {
+            schema_version: CURRENT_SCHEMA_VERSION,
+            active_side: PersistedPaneSide::Left,
+            left_pane: PersistedPane::default(),
+            right_pane: PersistedPane::default(),
+            column_widths: ColumnWidths::default(),
+            preferences: Preferences::default(),
+        }
+    }
+}
+
+/// Returns the cross-platform configuration directory for Luna Commander.
+pub fn default_config_dir() -> Option<PathBuf> {
+    directories::ProjectDirs::from("com", "lunacommander", "LunaCommander")
+        .map(|dirs| dirs.config_dir().to_path_buf())
+}
+
+/// Resolves `path` to an existing directory, walking up ancestors or falling back to `fallback_dir`.
+pub fn resolve_valid_dir(path: &Path, fallback_dir: &Path) -> PathBuf {
+    if path.is_dir() {
+        return path.to_path_buf();
+    }
+    for ancestor in path.ancestors().skip(1) {
+        if !ancestor.as_os_str().is_empty() && ancestor.is_dir() {
+            return ancestor.to_path_buf();
+        }
+    }
+    fallback_dir.to_path_buf()
+}
+
+/// Loads `state.json` from `config_dir`, safely falling back to defaults on missing/corrupt files.
+pub fn load_state_from_dir(
+    config_dir: &Path,
+    fallback_left: &Path,
+    fallback_right: &Path,
+) -> (PersistedAppState, Option<String>) {
+    let path = config_dir.join(STATE_FILENAME);
+    let raw = match std::fs::read_to_string(&path) {
+        Ok(s) => s,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            let mut state = PersistedAppState::default();
+            sanitize_state(&mut state, fallback_left, fallback_right);
+            return (state, None);
+        }
+        Err(err) => {
+            let mut state = PersistedAppState::default();
+            sanitize_state(&mut state, fallback_left, fallback_right);
+            return (
+                state,
+                Some(format!("Failed to read config '{}': {err}", path.display())),
+            );
+        }
+    };
+
+    match serde_json::from_str::<PersistedAppState>(&raw) {
+        Ok(mut state) => {
+            sanitize_state(&mut state, fallback_left, fallback_right);
+            (state, None)
+        }
+        Err(err) => {
+            let mut state = PersistedAppState::default();
+            sanitize_state(&mut state, fallback_left, fallback_right);
+            (
+                state,
+                Some(format!(
+                    "Corrupt config '{}' ({err}); using defaults.",
+                    path.display()
+                )),
+            )
+        }
+    }
+}
+
+/// Sanitizes loaded state: enforces >= 1 tab per pane, valid `active_tab`, valid dirs, and clamped widths.
+pub fn sanitize_state(
+    state: &mut PersistedAppState,
+    fallback_left: &Path,
+    fallback_right: &Path,
+) {
+    state.schema_version = CURRENT_SCHEMA_VERSION;
+    state.column_widths = state.column_widths.clamped();
+    state.preferences = state.preferences.clamped();
+
+    sanitize_pane(&mut state.left_pane, fallback_left);
+    sanitize_pane(&mut state.right_pane, fallback_right);
+}
+
+fn sanitize_pane(pane: &mut PersistedPane, fallback_dir: &Path) {
+    if pane.tabs.is_empty() {
+        pane.tabs.push(PersistedTab {
+            path: fallback_dir.to_path_buf(),
+            ..Default::default()
+        });
+    } else {
+        for tab in &mut pane.tabs {
+            tab.path = resolve_valid_dir(&tab.path, fallback_dir);
+        }
+    }
+    if pane.active_tab >= pane.tabs.len() {
+        pane.active_tab = pane.tabs.len() - 1;
+    }
+}
+
+/// Atomically writes `state.json` inside `config_dir` via a sibling temp file,
+/// `flush` + `sync_all`, and `rename`. Cleans up temp file on failure.
+pub fn save_state_to_dir(config_dir: &Path, state: &PersistedAppState) -> Result<(), String> {
+    std::fs::create_dir_all(config_dir)
+        .map_err(|e| format!("Failed to create config dir '{}': {e}", config_dir.display()))?;
+
+    let json = serde_json::to_string_pretty(state)
+        .map_err(|e| format!("Failed to serialize app state: {e}"))?;
+
+    let tmp_path = config_dir.join(TEMP_STATE_FILENAME);
+    let final_path = config_dir.join(STATE_FILENAME);
+
+    let write_res = (|| -> std::io::Result<()> {
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(&tmp_path)?;
+        file.write_all(json.as_bytes())?;
+        file.flush()?;
+        file.sync_all()?;
+        drop(file);
+        std::fs::rename(&tmp_path, &final_path)?;
+        Ok(())
+    })();
+
+    if let Err(err) = write_res {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(format!(
+            "Failed to save config '{}': {err}",
+            final_path.display()
+        ));
+    }
+
+    Ok(())
+}
+
+/// Captures a `PersistedAppState` snapshot from live `AppState`.
+pub fn snapshot_from_app_state(state: &AppState) -> PersistedAppState {
+    PersistedAppState {
+        schema_version: CURRENT_SCHEMA_VERSION,
+        active_side: state.active_side.into(),
+        left_pane: snapshot_pane(&state.left_pane),
+        right_pane: snapshot_pane(&state.right_pane),
+        column_widths: state.column_widths.clamped(),
+        preferences: state.preferences.clamped(),
+    }
+}
+
+fn snapshot_pane(pane: &PaneState) -> PersistedPane {
+    PersistedPane {
+        tabs: pane
+            .tabs
+            .iter()
+            .map(|t| PersistedTab {
+                path: t.current_path.clone(),
+                sort_column: t.sort_order.column.into(),
+                sort_ascending: t.sort_order.ascending,
+                filter_text: t.filter_text.clone(),
+                show_hidden: t.show_hidden,
+            })
+            .collect(),
+        active_tab: pane.active_tab,
+    }
+}
+
+/// Restores live `PaneState` tabs from a `PersistedPane` snapshot.
+pub fn build_pane_from_persisted(persisted: &PersistedPane, start_tab_id: &mut u64) -> PaneState {
+    let mut tabs = Vec::with_capacity(persisted.tabs.len().max(1));
+    for pt in &persisted.tabs {
+        let id = *start_tab_id;
+        *start_tab_id += 1;
+        let mut tab = TabState::new(id, pt.path.clone());
+        tab.sort_order = SortOrder {
+            column: pt.sort_column.into(),
+            ascending: pt.sort_ascending,
+        };
+        tab.filter_text = pt.filter_text.clone();
+        tab.show_hidden = pt.show_hidden;
+        tabs.push(tab);
+    }
+    let active_tab = persisted.active_tab.min(tabs.len().saturating_sub(1));
+    PaneState { tabs, active_tab }
+}
+
+/// Debounces frequent state mutations before triggering background disk writes.
+pub struct PersistenceDebouncer {
+    window: Duration,
+    dirty: bool,
+    last_dirty_at: Option<Instant>,
+}
+
+impl PersistenceDebouncer {
+    pub fn new(window: Duration) -> Self {
+        Self {
+            window,
+            dirty: false,
+            last_dirty_at: None,
+        }
+    }
+
+    pub fn mark_dirty(&mut self, now: Instant) {
+        self.dirty = true;
+        self.last_dirty_at = Some(now);
+    }
+
+    pub fn is_dirty(&self) -> bool {
+        self.dirty
+    }
+
+    pub fn take_if_ready(&mut self, now: Instant) -> bool {
+        if self.dirty
+            && let Some(t) = self.last_dirty_at
+            && now.duration_since(t) >= self.window
+        {
+            self.dirty = false;
+            self.last_dirty_at = None;
+            return true;
+        }
+        false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use tempfile::TempDir;
+
+    #[test]
+    fn roundtrip_serialization_preserves_tabs_widths_and_preferences() {
+        let dir = TempDir::new().expect("tempdir");
+        let left_dir = dir.path().join("left");
+        let right_dir = dir.path().join("right");
+        fs::create_dir_all(&left_dir).unwrap();
+        fs::create_dir_all(&right_dir).unwrap();
+
+        let state = PersistedAppState {
+            schema_version: CURRENT_SCHEMA_VERSION,
+            active_side: PersistedPaneSide::Right,
+            left_pane: PersistedPane {
+                tabs: vec![
+                    PersistedTab {
+                        path: left_dir.clone(),
+                        sort_column: PersistedSortColumn::Size,
+                        sort_ascending: false,
+                        filter_text: ".rs".to_string(),
+                        show_hidden: true,
+                    },
+                    PersistedTab {
+                        path: right_dir.clone(),
+                        ..Default::default()
+                    },
+                ],
+                active_tab: 1,
+            },
+            right_pane: PersistedPane {
+                tabs: vec![PersistedTab {
+                    path: right_dir.clone(),
+                    ..Default::default()
+                }],
+                active_tab: 0,
+            },
+            column_widths: ColumnWidths {
+                name: 320.0,
+                size: 100.0,
+                modified: 160.0,
+            },
+            preferences: Preferences {
+                show_hidden_default: true,
+                confirm_trash: false,
+                watch_debounce_ms: 250,
+                theme_mode: ThemeMode::Light,
+                sidebar_open: false,
+                file_list_font_size: 16.0,
+            },
+        };
+
+        save_state_to_dir(dir.path(), &state).expect("save_state_to_dir");
+        let (loaded, warn) = load_state_from_dir(dir.path(), &left_dir, &right_dir);
+        assert!(warn.is_none());
+        assert_eq!(loaded, state);
+        assert!(!dir.path().join(TEMP_STATE_FILENAME).exists());
+    }
+
+    #[test]
+    fn corrupt_json_and_missing_fields_fallback_safely() {
+        let dir = TempDir::new().expect("tempdir");
+        let fb_left = dir.path().join("fb_left");
+        let fb_right = dir.path().join("fb_right");
+        fs::create_dir_all(&fb_left).unwrap();
+        fs::create_dir_all(&fb_right).unwrap();
+
+        // Corrupt JSON
+        fs::write(dir.path().join(STATE_FILENAME), b"{ not valid json").unwrap();
+        let (loaded, warn) = load_state_from_dir(dir.path(), &fb_left, &fb_right);
+        assert!(warn.is_some());
+        assert_eq!(loaded.schema_version, CURRENT_SCHEMA_VERSION);
+        assert_eq!(loaded.left_pane.tabs.len(), 1);
+        assert_eq!(loaded.right_pane.tabs.len(), 1);
+
+        // Partial JSON with missing fields
+        fs::write(
+            dir.path().join(STATE_FILENAME),
+            br#"{"active_side":"Right"}"#,
+        )
+        .unwrap();
+        let (partial, warn2) = load_state_from_dir(dir.path(), &fb_left, &fb_right);
+        assert!(warn2.is_none());
+        assert_eq!(partial.active_side, PersistedPaneSide::Right);
+        assert_eq!(partial.left_pane.tabs.len(), 1);
+        assert_eq!(partial.column_widths, ColumnWidths::default());
+    }
+
+    #[test]
+    fn missing_or_non_dir_paths_and_oob_active_tab_fallback_cleanly() {
+        let dir = TempDir::new().expect("tempdir");
+        let existing = dir.path().join("existing");
+        let fallback = dir.path().join("fallback");
+        let file_not_dir = dir.path().join("a_file.txt");
+        fs::create_dir_all(&existing).unwrap();
+        fs::create_dir_all(&fallback).unwrap();
+        fs::write(&file_not_dir, b"hi").unwrap();
+
+        let mut state = PersistedAppState {
+            left_pane: PersistedPane {
+                tabs: vec![
+                    PersistedTab {
+                        path: existing.join("deleted_subdir"),
+                        ..Default::default()
+                    },
+                    PersistedTab {
+                        path: file_not_dir,
+                        ..Default::default()
+                    },
+                ],
+                active_tab: 99,
+            },
+            right_pane: PersistedPane {
+                tabs: vec![],
+                active_tab: 5,
+            },
+            ..Default::default()
+        };
+
+        sanitize_state(&mut state, &fallback, &fallback);
+        assert_eq!(state.left_pane.tabs[0].path, existing);
+        assert_eq!(state.left_pane.tabs[1].path, dir.path());
+        assert_eq!(state.left_pane.active_tab, 1);
+        assert_eq!(state.right_pane.tabs.len(), 1);
+        assert_eq!(state.right_pane.tabs[0].path, fallback);
+        assert_eq!(state.right_pane.active_tab, 0);
+    }
+
+    #[test]
+    fn atomic_write_preserves_existing_file_on_error() {
+        let dir = TempDir::new().expect("tempdir");
+        let file_as_dir = dir.path().join("not_a_dir");
+        fs::write(&file_as_dir, b"blocker").unwrap();
+
+        // Attempting to save into a path where config_dir is a regular file must fail
+        let err = save_state_to_dir(&file_as_dir, &PersistedAppState::default())
+            .expect_err("saving when config_dir is a file should fail");
+        assert!(err.contains("Failed to create config dir"));
+        assert_eq!(fs::read(&file_as_dir).unwrap(), b"blocker");
+    }
+
+    #[test]
+    fn debouncer_coalesces_rapid_changes() {
+        let mut debouncer = PersistenceDebouncer::new(Duration::from_millis(400));
+        let t0 = Instant::now();
+
+        debouncer.mark_dirty(t0);
+        debouncer.mark_dirty(t0 + Duration::from_millis(150));
+        debouncer.mark_dirty(t0 + Duration::from_millis(300));
+
+        assert!(debouncer.is_dirty());
+        assert!(!debouncer.take_if_ready(t0 + Duration::from_millis(500)));
+        assert!(debouncer.take_if_ready(t0 + Duration::from_millis(700)));
+        assert!(!debouncer.is_dirty());
+    }
+}

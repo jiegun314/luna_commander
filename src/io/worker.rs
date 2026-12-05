@@ -1,0 +1,420 @@
+use crate::io::archive::{extract_archive_entries, read_archive_dir};
+use crate::io::preview::load_preview;
+use crate::io::rename::execute_batch_rename;
+use crate::io::search::{run_search, SearchParams};
+use crate::io::watcher::DirWatcherHandle;
+use crate::io::{dir, ops, platform, ConflictResolution, IoCommand, IoEvent, TransferMode};
+use crate::state::persist::save_state_to_dir;
+use crossbeam_channel::{Receiver, Sender};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex};
+
+/// Handle to the background filesystem worker pool.
+///
+/// Lightweight directory/metadata commands run on `luna-io-worker`, while
+/// long-running Copy/Move/Trash tasks run on dedicated threads so browsing
+/// remains responsive.
+pub struct IoWorker {
+    cmd_tx: Sender<IoCommand>,
+    event_rx: Receiver<IoEvent>,
+    event_tx: Sender<IoEvent>,
+    ctx: egui::Context,
+    conflict_senders: Arc<Mutex<HashMap<u64, Sender<ConflictResolution>>>>,
+    dir_watcher: DirWatcherHandle,
+}
+
+impl IoWorker {
+    /// Spawns the lightweight background I/O thread holding a cloned `egui::Context`
+    /// so it can wake the UI only when new events are emitted.
+    pub fn spawn(ctx: egui::Context) -> Self {
+        let (cmd_tx, cmd_rx) = crossbeam_channel::unbounded::<IoCommand>();
+        let (event_tx, event_rx) = crossbeam_channel::unbounded::<IoEvent>();
+        let conflict_senders = Arc::new(Mutex::new(HashMap::new()));
+
+        let worker_event_tx = event_tx.clone();
+        let worker_ctx = ctx.clone();
+
+        std::thread::Builder::new()
+            .name("luna-io-worker".to_string())
+            .spawn(move || {
+                while let Ok(cmd) = cmd_rx.recv() {
+                    match cmd {
+                        IoCommand::ReadDir { pane, tab_id, path } => {
+                            let result = dir::read_dir_entries(&path);
+                            let _ = worker_event_tx.send(IoEvent::DirLoaded {
+                                pane,
+                                tab_id,
+                                path,
+                                result,
+                            });
+                            worker_ctx.request_repaint();
+                        }
+                        IoCommand::ResolveAndNavigate {
+                            pane,
+                            tab_id,
+                            raw_input,
+                        } => {
+                            let home = directories::UserDirs::new()
+                                .map(|u| u.home_dir().to_path_buf());
+                            let result =
+                                dir::resolve_user_path_input(&raw_input, home.as_deref());
+                            let _ = worker_event_tx.send(IoEvent::PathResolved {
+                                pane,
+                                tab_id,
+                                result,
+                            });
+                            worker_ctx.request_repaint();
+                        }
+                        IoCommand::OpenFile { path } => {
+                            if let Err(message) = platform::open_with_system(&path) {
+                                let _ = worker_event_tx.send(IoEvent::ActionError { message });
+                                worker_ctx.request_repaint();
+                            }
+                        }
+                        IoCommand::CreateDir {
+                            pane,
+                            tab_id,
+                            parent_dir,
+                            name,
+                        } => {
+                            let result = ops::create_dir(&parent_dir, &name);
+                            let _ = worker_event_tx.send(IoEvent::CreateDirFinished {
+                                pane,
+                                tab_id,
+                                parent_dir,
+                                result,
+                            });
+                            worker_ctx.request_repaint();
+                        }
+                        IoCommand::RenameEntry {
+                            pane,
+                            tab_id,
+                            from,
+                            new_name,
+                        } => {
+                            let parent_dir = from
+                                .parent()
+                                .map(|p| p.to_path_buf())
+                                .unwrap_or_else(PathBuf::new);
+                            let result = ops::rename_entry(&from, &new_name);
+                            let _ = worker_event_tx.send(IoEvent::RenameFinished {
+                                pane,
+                                tab_id,
+                                parent_dir,
+                                result,
+                            });
+                            worker_ctx.request_repaint();
+                        }
+                        IoCommand::SaveAppState {
+                            config_dir,
+                            snapshot,
+                        } => {
+                            let _ = save_state_to_dir(&config_dir, &snapshot);
+                        }
+                        IoCommand::LoadPreview {
+                            request_id,
+                            path,
+                            max_bytes,
+                            max_lines,
+                        } => {
+                            let content = load_preview(&path, max_bytes, max_lines);
+                            let _ = worker_event_tx.send(IoEvent::PreviewLoaded {
+                                request_id,
+                                path,
+                                content,
+                            });
+                            worker_ctx.request_repaint();
+                        }
+                        IoCommand::BatchRename {
+                            pane,
+                            tab_id,
+                            parent_dir,
+                            plan,
+                            cancel_flag,
+                        } => {
+                            let summary = execute_batch_rename(&plan, &cancel_flag);
+                            let _ = worker_event_tx.send(IoEvent::BatchRenameFinished {
+                                pane,
+                                tab_id,
+                                parent_dir,
+                                summary,
+                            });
+                            worker_ctx.request_repaint();
+                        }
+                        IoCommand::ReadArchiveDir {
+                            pane,
+                            tab_id,
+                            archive_path,
+                            inner_dir,
+                        } => {
+                            let result = read_archive_dir(&archive_path, &inner_dir);
+                            let _ = worker_event_tx.send(IoEvent::ArchiveDirLoaded {
+                                pane,
+                                tab_id,
+                                archive_path,
+                                inner_dir,
+                                result,
+                            });
+                            worker_ctx.request_repaint();
+                        }
+                        _ => {}
+                    }
+                }
+            })
+            .expect("failed to spawn luna-io-worker thread");
+
+        let dir_watcher = DirWatcherHandle::spawn(event_tx.clone(), ctx.clone());
+
+        Self {
+            cmd_tx,
+            event_rx,
+            event_tx,
+            ctx,
+            conflict_senders,
+            dir_watcher,
+        }
+    }
+
+    /// Sends a command to the background worker or spawns a dedicated task thread.
+    pub fn send(&self, cmd: IoCommand) {
+        match cmd {
+            IoCommand::ResolveConflict {
+                task_id,
+                resolution,
+            } => {
+                if let Ok(mut map) = self.conflict_senders.lock()
+                    && let Some(tx) = map.remove(&task_id)
+                {
+                    let _ = tx.send(resolution);
+                }
+            }
+            IoCommand::TrashEntries {
+                task_id,
+                pane,
+                tab_id,
+                source_dir,
+                paths,
+                cancel_flag,
+            } => {
+                let event_tx = self.event_tx.clone();
+                let ctx = self.ctx.clone();
+                let _ = std::thread::Builder::new()
+                    .name(format!("luna-trash-{task_id}"))
+                    .spawn(move || {
+                        let mut backend = ops::SystemTrashBackend;
+                        let summary = ops::trash_entries_with_backend(
+                            &paths,
+                            &cancel_flag,
+                            &mut backend,
+                            |completed, total, current_item| {
+                                let _ = event_tx.send(IoEvent::TaskProgress {
+                                    task_id,
+                                    completed,
+                                    total,
+                                    bytes_done: 0,
+                                    bytes_total: 0,
+                                    current_item,
+                                });
+                                ctx.request_repaint();
+                            },
+                        );
+                        let _ = event_tx.send(IoEvent::TrashFinished {
+                            task_id,
+                            pane,
+                            tab_id,
+                            source_dir,
+                            summary,
+                        });
+                        ctx.request_repaint();
+                    });
+            }
+            IoCommand::CopyEntries {
+                task_id,
+                source_pane,
+                source_tab_id,
+                source_dir,
+                sources,
+                target_dir,
+                cancel_flag,
+            } => {
+                self.spawn_transfer(
+                    TransferMode::Copy,
+                    task_id,
+                    source_pane,
+                    source_tab_id,
+                    source_dir,
+                    sources,
+                    target_dir,
+                    cancel_flag,
+                );
+            }
+            IoCommand::MoveEntries {
+                task_id,
+                source_pane,
+                source_tab_id,
+                source_dir,
+                sources,
+                target_dir,
+                cancel_flag,
+            } => {
+                self.spawn_transfer(
+                    TransferMode::Move,
+                    task_id,
+                    source_pane,
+                    source_tab_id,
+                    source_dir,
+                    sources,
+                    target_dir,
+                    cancel_flag,
+                );
+            }
+            IoCommand::StartSearch {
+                search_id,
+                root_dir,
+                query,
+                case_sensitive,
+                include_hidden,
+                max_results,
+                cancel_flag,
+            } => {
+                let event_tx = self.event_tx.clone();
+                let ctx = self.ctx.clone();
+                let _ = std::thread::Builder::new()
+                    .name(format!("luna-search-{search_id}"))
+                    .spawn(move || {
+                        let params = SearchParams {
+                            root_dir,
+                            query,
+                            case_sensitive,
+                            include_hidden,
+                            max_results,
+                        };
+                        let summary = run_search(&params, &cancel_flag, |items, scanned_count| {
+                            let _ = event_tx.send(IoEvent::SearchBatch {
+                                search_id,
+                                items,
+                                scanned_count,
+                            });
+                            ctx.request_repaint();
+                        });
+                        let _ = event_tx.send(IoEvent::SearchFinished { search_id, summary });
+                        ctx.request_repaint();
+                    });
+            }
+            IoCommand::SyncWatchedDirs { dirs } => {
+                self.dir_watcher.sync_dirs(dirs);
+            }
+            IoCommand::ExtractArchive {
+                task_id,
+                archive_path,
+                inner_dir,
+                selected_inner_paths,
+                dest_dir,
+                cancel_flag,
+            } => {
+                let event_tx = self.event_tx.clone();
+                let ctx = self.ctx.clone();
+                let _ = std::thread::Builder::new()
+                    .name(format!("luna-extract-{task_id}"))
+                    .spawn(move || {
+                        let summary = extract_archive_entries(
+                            &archive_path,
+                            &inner_dir,
+                            &selected_inner_paths,
+                            &dest_dir,
+                            &cancel_flag,
+                            |completed, total, current_item| {
+                                let _ = event_tx.send(IoEvent::TaskProgress {
+                                    task_id,
+                                    completed,
+                                    total,
+                                    bytes_done: 0,
+                                    bytes_total: 0,
+                                    current_item,
+                                });
+                                ctx.request_repaint();
+                            },
+                        );
+                        let _ = event_tx.send(IoEvent::ExtractFinished {
+                            task_id,
+                            dest_dir,
+                            summary,
+                        });
+                        ctx.request_repaint();
+                    });
+            }
+            other => {
+                let _ = self.cmd_tx.send(other);
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn spawn_transfer(
+        &self,
+        mode: TransferMode,
+        task_id: u64,
+        source_pane: crate::state::PaneSide,
+        source_tab_id: u64,
+        source_dir: PathBuf,
+        sources: Vec<PathBuf>,
+        target_dir: PathBuf,
+        cancel_flag: Arc<AtomicBool>,
+    ) {
+        let event_tx = self.event_tx.clone();
+        let ctx = self.ctx.clone();
+        let conflict_senders = Arc::clone(&self.conflict_senders);
+
+        let _ = std::thread::Builder::new()
+            .name(format!("luna-transfer-{task_id}"))
+            .spawn(move || {
+                let summary = ops::transfer_entries(
+                    mode,
+                    &sources,
+                    &target_dir,
+                    &cancel_flag,
+                    |prog| {
+                        let _ = event_tx.send(IoEvent::TaskProgress {
+                            task_id,
+                            completed: prog.files_done,
+                            total: prog.files_total,
+                            bytes_done: prog.bytes_done,
+                            bytes_total: prog.bytes_total,
+                            current_item: prog.current_item,
+                        });
+                        ctx.request_repaint();
+                    },
+                    |conflict| {
+                        let (res_tx, res_rx) = crossbeam_channel::bounded(1);
+                        if let Ok(mut map) = conflict_senders.lock() {
+                            map.insert(task_id, res_tx);
+                        }
+                        let _ = event_tx.send(IoEvent::TaskConflict { task_id, conflict });
+                        ctx.request_repaint();
+                        res_rx.recv().unwrap_or(ConflictResolution::CancelTask)
+                    },
+                );
+
+                if let Ok(mut map) = conflict_senders.lock() {
+                    map.remove(&task_id);
+                }
+
+                let _ = event_tx.send(IoEvent::TransferFinished {
+                    task_id,
+                    source_pane,
+                    source_tab_id,
+                    source_dir,
+                    target_dir,
+                    summary,
+                });
+                ctx.request_repaint();
+            });
+    }
+
+    /// Non-blocking drain of all pending `IoEvent` messages.
+    pub fn try_recv(&self) -> Option<IoEvent> {
+        self.event_rx.try_recv().ok()
+    }
+}

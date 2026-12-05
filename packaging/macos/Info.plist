@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleDevelopmentRegion</key>
+    <string>en</string>
+    <key>CFBundleDisplayName</key>
+    <string>Luna Commander</string>
+    <key>CFBundleExecutable</key>
+    <string>tc-egui</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
+    <key>CFBundleIdentifier</key>
+    <string>com.lunacommander.tc-egui</string>
+    <key>CFBundleInfoDictionaryVersion</key>
+    <string>6.0</string>
+    <key>CFBundleName</key>
+    <string>Luna Commander</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>0.1.0</string>
+    <key>CFBundleVersion</key>
+    <string>0.1.0</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>12.0</string>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+    <key>NSDesktopFolderUsageDescription</key>
+    <string>Luna Commander needs access to your Desktop folder to browse, search, copy, move, and manage files.</string>
+    <key>NSDocumentsFolderUsageDescription</key>
+    <string>Luna Commander needs access to your Documents folder to browse, search, copy, move, and manage files.</string>
+    <key>NSDownloadsFolderUsageDescription</key>
+    <string>Luna Commander needs access to your Downloads folder to browse, search, copy, move, and manage files.</string>
+    <key>NSRemovableVolumesUsageDescription</key>
+    <string>Luna Commander needs access to removable volumes to browse and transfer files across external drives.</string>
+</dict>
+</plist>

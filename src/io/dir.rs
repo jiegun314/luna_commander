@@ -1,0 +1,321 @@
+use crate::io::{platform, DirEntryInfo};
+use crate::state::pane::SortColumn;
+use std::cmp::Ordering;
+use std::path::{Path, PathBuf};
+
+/// Expands `~` (using `home_dir`) and resolves a user-entered path into
+/// `(target_dir, optional_focus_file)` on a background thread.
+pub fn resolve_user_path_input(
+    raw: &str,
+    home_dir: Option<&Path>,
+) -> Result<(PathBuf, Option<PathBuf>), String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("Path cannot be empty.".to_string());
+    }
+
+    let expanded = if trimmed == "~" {
+        home_dir
+            .map(|h| h.to_path_buf())
+            .ok_or_else(|| "Cannot resolve home directory '~'.".to_string())?
+    } else if let Some(rest) = trimmed.strip_prefix("~/").or_else(|| trimmed.strip_prefix("~\\")) {
+        let home = home_dir.ok_or_else(|| "Cannot resolve home directory '~'.".to_string())?;
+        home.join(rest)
+    } else {
+        PathBuf::from(trimmed)
+    };
+
+    match std::fs::metadata(&expanded) {
+        Ok(meta) => {
+            if meta.is_dir() {
+                Ok((expanded, None))
+            } else if let Some(parent) = expanded.parent()
+                && !parent.as_os_str().is_empty()
+            {
+                Ok((parent.to_path_buf(), Some(expanded)))
+            } else {
+                Err(format!("'{}' is not a directory.", expanded.display()))
+            }
+        }
+        Err(err) => Err(format_read_dir_error(&expanded, &err)),
+    }
+}
+
+/// Reads entries of `path` without aborting if individual entry metadata fails.
+pub fn read_dir_entries(path: &Path) -> Result<Vec<DirEntryInfo>, String> {
+    read_dir_entries_with(path, |p| std::fs::symlink_metadata(p), |p| std::fs::metadata(p))
+}
+
+fn format_read_dir_error(path: &Path, err: &std::io::Error) -> String {
+    if err.kind() == std::io::ErrorKind::PermissionDenied {
+        #[cfg(target_os = "macos")]
+        {
+            return format!(
+                "Permission denied for '{}' ({err}). Check System Settings -> Privacy & Security -> Files and Folders.",
+                path.display()
+            );
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            return format!("Permission denied for '{}': {err}", path.display());
+        }
+    }
+    format!("Cannot read '{}': {err}", path.display())
+}
+
+fn read_dir_entries_with<FSym, FMeta>(
+    path: &Path,
+    mut get_sym_meta: FSym,
+    mut get_target_meta: FMeta,
+) -> Result<Vec<DirEntryInfo>, String>
+where
+    FSym: FnMut(&Path) -> std::io::Result<std::fs::Metadata>,
+    FMeta: FnMut(&Path) -> std::io::Result<std::fs::Metadata>,
+{
+    let read_dir = std::fs::read_dir(path).map_err(|e| format_read_dir_error(path, &e))?;
+
+    let mut entries = Vec::new();
+    for item in read_dir {
+        let dir_entry = match item {
+            Ok(entry) => entry,
+            Err(err) => {
+                entries.push(DirEntryInfo {
+                    name: "<unreadable entry>".to_string(),
+                    path: path.to_path_buf(),
+                    is_dir: false,
+                    is_symlink: false,
+                    is_hidden: false,
+                    size: None,
+                    modified: None,
+                    metadata_error: Some(err.to_string()),
+                });
+                continue;
+            }
+        };
+
+        let entry_path = dir_entry.path();
+        let name = dir_entry.file_name().to_string_lossy().into_owned();
+        let is_hidden = platform::is_hidden(&entry_path, &name);
+
+        let sym_meta = get_sym_meta(&entry_path);
+        match sym_meta {
+            Ok(meta) => {
+                let is_symlink = meta.file_type().is_symlink();
+                // Follow symlinks when deciding whether target is a directory;
+                // if the symlink is broken, keep the entry with a warning.
+                let (is_dir, size, modified, metadata_error) = if is_symlink {
+                    match get_target_meta(&entry_path) {
+                        Ok(target_meta) => {
+                            let dir = target_meta.is_dir();
+                            (
+                                dir,
+                                if dir { None } else { Some(target_meta.len()) },
+                                target_meta.modified().ok(),
+                                None,
+                            )
+                        }
+                        Err(err) => (false, None, meta.modified().ok(), Some(err.to_string())),
+                    }
+                } else {
+                    let dir = meta.is_dir();
+                    (
+                        dir,
+                        if dir { None } else { Some(meta.len()) },
+                        meta.modified().ok(),
+                        None,
+                    )
+                };
+
+                entries.push(DirEntryInfo {
+                    name,
+                    path: entry_path,
+                    is_dir,
+                    is_symlink,
+                    is_hidden,
+                    size,
+                    modified,
+                    metadata_error,
+                });
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                // Transient temp file disappeared between read_dir() and metadata(); skip cleanly.
+                continue;
+            }
+            Err(err) => {
+                entries.push(DirEntryInfo {
+                    name,
+                    path: entry_path,
+                    is_dir: false,
+                    is_symlink: false,
+                    is_hidden,
+                    size: None,
+                    modified: None,
+                    metadata_error: Some(err.to_string()),
+                });
+            }
+        }
+    }
+
+    Ok(entries)
+}
+
+/// Sorts directory entries with directories grouped before files.
+pub fn sort_entries(entries: &mut [DirEntryInfo], column: SortColumn, ascending: bool) {
+    entries.sort_by(|a, b| {
+        // Always keep directories before files regardless of sort direction.
+        match (a.is_dir, b.is_dir) {
+            (true, false) => return Ordering::Less,
+            (false, true) => return Ordering::Greater,
+            _ => {}
+        }
+
+        let cmp = match column {
+            SortColumn::Name => cmp_name(&a.name, &b.name),
+            SortColumn::Size => a.size.cmp(&b.size).then_with(|| cmp_name(&a.name, &b.name)),
+            SortColumn::Modified => a
+                .modified
+                .cmp(&b.modified)
+                .then_with(|| cmp_name(&a.name, &b.name)),
+        };
+
+        if ascending {
+            cmp
+        } else {
+            cmp.reverse()
+        }
+    });
+}
+
+fn cmp_name(a: &str, b: &str) -> Ordering {
+    a.to_lowercase()
+        .cmp(&b.to_lowercase())
+        .then_with(|| a.cmp(b))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use tempfile::TempDir;
+
+    #[test]
+    fn read_dir_collects_files_and_dirs() {
+        let dir = TempDir::new().expect("tempdir");
+        fs::create_dir(dir.path().join("subdir")).expect("mkdir");
+        fs::write(dir.path().join("hello.txt"), b"world").expect("write");
+
+        let mut entries = read_dir_entries(dir.path()).expect("read_dir_entries");
+        sort_entries(&mut entries, SortColumn::Name, true);
+
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].name, "subdir");
+        assert!(entries[0].is_dir);
+        assert_eq!(entries[1].name, "hello.txt");
+        assert!(!entries[1].is_dir);
+        assert_eq!(entries[1].size, Some(5));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn broken_symlink_does_not_abort_directory_read() {
+        use std::os::unix::fs::symlink;
+
+        let dir = TempDir::new().expect("tempdir");
+        fs::write(dir.path().join("valid.txt"), b"ok").expect("write");
+        symlink(
+            dir.path().join("nonexistent_target"),
+            dir.path().join("broken_link"),
+        )
+        .expect("symlink");
+
+        let entries = read_dir_entries(dir.path()).expect("read_dir_entries");
+        assert_eq!(entries.len(), 2);
+
+        let broken = entries
+            .iter()
+            .find(|e| e.name == "broken_link")
+            .expect("broken link entry");
+        assert!(broken.is_symlink);
+        assert!(broken.metadata_error.is_some());
+    }
+
+    #[test]
+    fn sort_keeps_directories_first_even_descending() {
+        let dir = TempDir::new().expect("tempdir");
+        fs::create_dir(dir.path().join("alpha_dir")).expect("mkdir");
+        fs::write(dir.path().join("zeta.txt"), b"12345").expect("write");
+        fs::write(dir.path().join("beta.txt"), b"1").expect("write");
+
+        let mut entries = read_dir_entries(dir.path()).expect("read_dir_entries");
+        sort_entries(&mut entries, SortColumn::Name, false);
+
+        assert_eq!(entries[0].name, "alpha_dir");
+        assert_eq!(entries[1].name, "zeta.txt");
+        assert_eq!(entries[2].name, "beta.txt");
+    }
+
+    #[test]
+    fn transient_not_found_is_skipped_and_permission_denied_is_recorded() {
+        let dir = TempDir::new().expect("tempdir");
+        let ok_path = dir.path().join("ok.txt");
+        let transient_path = dir.path().join("vanished.tmp");
+        let denied_path = dir.path().join("secret.txt");
+        fs::write(&ok_path, b"ok").unwrap();
+        fs::write(&transient_path, b"tmp").unwrap();
+        fs::write(&denied_path, b"secret").unwrap();
+
+        let entries = read_dir_entries_with(
+            dir.path(),
+            |p| {
+                if p == transient_path {
+                    Err(std::io::Error::from(std::io::ErrorKind::NotFound))
+                } else if p == denied_path {
+                    Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied))
+                } else {
+                    std::fs::symlink_metadata(p)
+                }
+            },
+            |p| std::fs::metadata(p),
+        )
+        .expect("read_dir_entries_with");
+
+        assert!(entries.iter().any(|e| e.name == "ok.txt"));
+        assert!(
+            !entries.iter().any(|e| e.name == "vanished.tmp"),
+            "transient NotFound entry should be skipped"
+        );
+        let denied = entries
+            .iter()
+            .find(|e| e.name == "secret.txt")
+            .expect("PermissionDenied entry should still be listed with warning");
+        assert!(denied.metadata_error.is_some());
+    }
+
+    #[test]
+    fn resolve_user_path_input_handles_dir_file_tilde_and_missing() {
+        let home = TempDir::new().expect("tempdir");
+        let docs = home.path().join("docs");
+        let file = docs.join("readme.md");
+        fs::create_dir_all(&docs).unwrap();
+        fs::write(&file, b"hi").unwrap();
+
+        // Directory path
+        let (dir_res, focus) =
+            resolve_user_path_input(&docs.to_string_lossy(), Some(home.path())).unwrap();
+        assert_eq!(dir_res, docs);
+        assert!(focus.is_none());
+
+        // File path -> resolves to parent dir + focus file
+        let (file_dir, file_focus) =
+            resolve_user_path_input(&file.to_string_lossy(), Some(home.path())).unwrap();
+        assert_eq!(file_dir, docs);
+        assert_eq!(file_focus, Some(file));
+
+        // Tilde expansion
+        let (tilde_res, _) = resolve_user_path_input("~/docs", Some(home.path())).unwrap();
+        assert_eq!(tilde_res, docs);
+
+        // Missing path -> clear error
+        assert!(resolve_user_path_input("~/does_not_exist", Some(home.path())).is_err());
+    }
+}

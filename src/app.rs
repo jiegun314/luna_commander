@@ -1,0 +1,1612 @@
+use crate::io::archive::is_supported_archive;
+use crate::io::ops::validate_transfer_paths;
+use crate::io::preview::{DEFAULT_PREVIEW_MAX_BYTES, DEFAULT_PREVIEW_MAX_LINES};
+use crate::io::rename::{build_rename_plan, RenameOptions, RenameTarget};
+use crate::io::search::compute_jump_target;
+use crate::io::worker::IoWorker;
+use crate::io::{platform, IoCommand, IoEvent, TransferMode};
+use crate::state::actions::{can_execute_action, AppAction};
+use crate::state::persist::{
+    default_config_dir, load_state_from_dir, save_state_to_dir, snapshot_from_app_state,
+    ColumnWidths, PersistenceDebouncer, ThemeMode, MAX_FILE_LIST_FONT_SIZE,
+    MIN_FILE_LIST_FONT_SIZE,
+};
+use crate::state::tasks::TaskKind;
+use crate::state::{ActiveModal, AppState, PaneSide};
+use crate::ui::dialogs::{render_modal, DialogAction};
+use crate::ui::function_bar::render_function_key_bar;
+use crate::ui::menu_bar::{render_icon_toolbar, render_main_menu_bar};
+use crate::ui::pane_view::{format_bytes, render_pane, PaneRenderConfig, PaneViewAction};
+use crate::ui::preview_panel::render_preview_panel;
+use crate::ui::search_panel::{parse_search_root, render_search_panel, SearchPanelAction};
+use crate::ui::shortcuts::{collect_shortcuts, ShortcutAction};
+use crate::ui::sidebar::{render_sidebar, SidebarAction};
+use crate::ui::theme::apply_theme;
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+const SAVE_DEBOUNCE: Duration = Duration::from_millis(400);
+
+/// Top-level `eframe::App` coordinating state, background I/O, shortcuts, and dual-pane UI.
+pub struct FileManagerApp {
+    state: AppState,
+    worker: IoWorker,
+    config_dir: Option<PathBuf>,
+    debouncer: PersistenceDebouncer,
+    last_watched_dirs: HashSet<PathBuf>,
+    deferred_watch_dirs: HashSet<PathBuf>,
+}
+
+impl FileManagerApp {
+    /// Initializes app state, loads persisted config safely, spawns background workers,
+    /// and queues initial directory reads for all restored tabs.
+    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        let worker = IoWorker::spawn(cc.egui_ctx.clone());
+        let (fallback_left, fallback_right) = platform::default_start_dirs();
+        let config_dir = default_config_dir();
+
+        let state = if let Some(ref dir) = config_dir {
+            let (persisted, warning) = load_state_from_dir(dir, &fallback_left, &fallback_right);
+            AppState::from_persisted(&persisted, warning)
+        } else {
+            AppState::new(fallback_left, fallback_right)
+        };
+        apply_theme(&cc.egui_ctx, state.preferences.theme_mode);
+
+        let last_watched_dirs = state.collect_watched_dirs();
+        worker.send(IoCommand::SyncWatchedDirs {
+            dirs: last_watched_dirs.clone(),
+        });
+
+        for side in [PaneSide::Left, PaneSide::Right] {
+            for tab in &state.pane(side).tabs {
+                worker.send(IoCommand::ReadDir {
+                    pane: side,
+                    tab_id: tab.id,
+                    path: tab.current_path.clone(),
+                });
+            }
+        }
+
+        Self {
+            state,
+            worker,
+            config_dir,
+            debouncer: PersistenceDebouncer::new(SAVE_DEBOUNCE),
+            last_watched_dirs,
+            deferred_watch_dirs: HashSet::new(),
+        }
+    }
+
+    fn mark_state_dirty(&mut self) {
+        if self.config_dir.is_some() {
+            self.debouncer.mark_dirty(Instant::now());
+        }
+    }
+
+    fn flush_debounced_save(&mut self) {
+        if let Some(ref dir) = self.config_dir
+            && self.debouncer.take_if_ready(Instant::now())
+        {
+            let snapshot = snapshot_from_app_state(&self.state);
+            self.worker.send(IoCommand::SaveAppState {
+                config_dir: dir.clone(),
+                snapshot,
+            });
+        }
+    }
+
+    fn drain_worker_events(&mut self) {
+        while let Some(event) = self.worker.try_recv() {
+            match event {
+                IoEvent::DirLoaded {
+                    pane,
+                    tab_id,
+                    path,
+                    result,
+                } => {
+                    if let Some(tab) = self.state.pane_mut(pane).tab_by_id_mut(tab_id) {
+                        tab.apply_loaded_entries(path, result);
+                    }
+                }
+                IoEvent::PathResolved {
+                    pane,
+                    tab_id,
+                    result,
+                } => match result {
+                    Ok((target_dir, focus_path)) => {
+                        if let Some(tab) = self.state.pane_mut(pane).tab_by_id_mut(tab_id) {
+                            tab.pending_focus_path = focus_path;
+                        }
+                        self.navigate_to(pane, target_dir);
+                    }
+                    Err(message) => {
+                        self.state.status_message = Some(message);
+                    }
+                },
+                IoEvent::CreateDirFinished {
+                    pane,
+                    tab_id,
+                    parent_dir,
+                    result,
+                }
+                | IoEvent::RenameFinished {
+                    pane,
+                    tab_id,
+                    parent_dir,
+                    result,
+                } => match result {
+                    Ok(target_path) => {
+                        if let Some(tab) = self.state.pane_mut(pane).tab_by_id_mut(tab_id) {
+                            tab.pending_focus_path = Some(target_path);
+                            tab.is_loading = true;
+                        }
+                        self.worker.send(IoCommand::ReadDir {
+                            pane,
+                            tab_id,
+                            path: parent_dir,
+                        });
+                    }
+                    Err(message) => {
+                        self.state.status_message = Some(message);
+                    }
+                },
+                IoEvent::TaskProgress {
+                    task_id,
+                    completed,
+                    total,
+                    bytes_done,
+                    bytes_total,
+                    current_item,
+                } => {
+                    self.state.tasks.update_progress(
+                        task_id,
+                        completed,
+                        total,
+                        bytes_done,
+                        bytes_total,
+                        current_item,
+                    );
+                }
+                IoEvent::TaskConflict { task_id, conflict } => {
+                    if self.state.modal.is_none() {
+                        let rename_input = conflict.suggested_name.clone();
+                        self.state.modal = Some(ActiveModal::Conflict {
+                            task_id,
+                            conflict,
+                            rename_input,
+                            rename_mode: false,
+                            error: None,
+                            just_opened: true,
+                        });
+                    } else {
+                        self.state.conflict_queue.push_back((task_id, conflict));
+                    }
+                }
+                IoEvent::TransferFinished {
+                    task_id,
+                    source_pane,
+                    source_tab_id,
+                    source_dir,
+                    target_dir,
+                    summary,
+                } => {
+                    self.state.tasks.remove(task_id);
+                    if summary.mode == TransferMode::Move
+                        && let Some(tab) = self.state.pane_mut(source_pane).tab_by_id_mut(source_tab_id)
+                    {
+                        tab.remove_selected_paths(&summary.succeeded);
+                    }
+
+                    // Refresh source and destination panes if they are still viewing those directories.
+                    for side in [PaneSide::Left, PaneSide::Right] {
+                        let tab = self.state.pane_mut(side).active_tab_mut();
+                        if tab.current_path == source_dir || tab.current_path == target_dir {
+                            tab.is_loading = true;
+                            let tab_id = tab.id;
+                            let path = tab.current_path.clone();
+                            self.worker.send(IoCommand::ReadDir {
+                                pane: side,
+                                tab_id,
+                                path,
+                            });
+                        }
+                    }
+
+                    if !summary.failed.is_empty() || summary.cancelled {
+                        let verb = if summary.mode == TransferMode::Move {
+                            "Move"
+                        } else {
+                            "Copy"
+                        };
+                        let mut parts = Vec::new();
+                        if summary.cancelled {
+                            parts.push(format!(
+                                "{verb} cancelled ({} completed).",
+                                summary.succeeded.len()
+                            ));
+                        }
+                        if !summary.failed.is_empty() {
+                            parts.push(format!(
+                                "{} item(s) failed: {}",
+                                summary.failed.len(),
+                                summary.failed[0].1
+                            ));
+                        }
+                        self.state.status_message = Some(parts.join(" "));
+                    }
+                }
+                IoEvent::TrashFinished {
+                    task_id,
+                    pane,
+                    tab_id,
+                    source_dir,
+                    summary,
+                } => {
+                    self.state.tasks.remove(task_id);
+                    if let Some(tab) = self.state.pane_mut(pane).tab_by_id_mut(tab_id) {
+                        tab.remove_selected_paths(&summary.succeeded);
+                        tab.is_loading = true;
+                    }
+                    self.worker.send(IoCommand::ReadDir {
+                        pane,
+                        tab_id,
+                        path: source_dir.clone(),
+                    });
+
+                    // Also refresh the opposite pane if it is currently viewing the same directory.
+                    let opp = pane.opposite();
+                    let opp_tab = self.state.pane_mut(opp).active_tab_mut();
+                    if opp_tab.current_path == source_dir {
+                        opp_tab.remove_selected_paths(&summary.succeeded);
+                        opp_tab.is_loading = true;
+                        let opp_tab_id = opp_tab.id;
+                        self.worker.send(IoCommand::ReadDir {
+                            pane: opp,
+                            tab_id: opp_tab_id,
+                            path: source_dir,
+                        });
+                    }
+
+                    if !summary.failed.is_empty() || summary.cancelled {
+                        let mut parts = Vec::new();
+                        if summary.cancelled {
+                            parts.push(format!(
+                                "Trash cancelled ({} moved).",
+                                summary.succeeded.len()
+                            ));
+                        }
+                        if !summary.failed.is_empty() {
+                            let first_err = &summary.failed[0].1;
+                            parts.push(format!(
+                                "{} item(s) failed to move to Trash: {first_err}",
+                                summary.failed.len()
+                            ));
+                        }
+                        self.state.status_message = Some(parts.join(" "));
+                    }
+                }
+                IoEvent::ActionError { message } => {
+                    self.state.status_message = Some(message);
+                }
+                IoEvent::SearchBatch {
+                    search_id,
+                    items,
+                    scanned_count,
+                } => {
+                    self.state
+                        .search
+                        .apply_batch(search_id, items, scanned_count);
+                }
+                IoEvent::SearchFinished { search_id, summary } => {
+                    self.state.search.apply_finished(search_id, summary);
+                }
+                IoEvent::WatchedDirsChanged { dirs } => {
+                    if !self.state.tasks.is_empty() {
+                        self.deferred_watch_dirs.extend(dirs);
+                    } else {
+                        let changed: HashSet<PathBuf> = dirs.into_iter().collect();
+                        self.refresh_tabs_for_dirs(&changed);
+                    }
+                }
+                IoEvent::PreviewLoaded {
+                    request_id,
+                    path,
+                    content,
+                } => {
+                    self.state.preview.apply_loaded(request_id, path, content);
+                }
+                IoEvent::BatchRenameFinished {
+                    pane,
+                    tab_id,
+                    parent_dir,
+                    summary,
+                } => {
+                    if let Some(tab) = self.state.pane_mut(pane).tab_by_id_mut(tab_id) {
+                        tab.remove_selected_paths(&summary.vacated_sources);
+                        if let Some(first_new) = summary.succeeded.first() {
+                            tab.pending_focus_path = Some(first_new.clone());
+                        }
+                        tab.is_loading = true;
+                    }
+                    self.worker.send(IoCommand::ReadDir {
+                        pane,
+                        tab_id,
+                        path: parent_dir.clone(),
+                    });
+
+                    let opp = pane.opposite();
+                    let opp_tab = self.state.pane_mut(opp).active_tab_mut();
+                    if opp_tab.current_path == parent_dir {
+                        opp_tab.remove_selected_paths(&summary.vacated_sources);
+                        opp_tab.is_loading = true;
+                        let opp_id = opp_tab.id;
+                        self.worker.send(IoCommand::ReadDir {
+                            pane: opp,
+                            tab_id: opp_id,
+                            path: parent_dir,
+                        });
+                    }
+
+                    if !summary.failed.is_empty() || summary.rolled_back || summary.cancelled {
+                        let mut parts = Vec::new();
+                        if summary.rolled_back {
+                            parts.push("Batch rename rolled back.".to_string());
+                        }
+                        if summary.cancelled {
+                            parts.push("Batch rename cancelled.".to_string());
+                        }
+                        if !summary.failed.is_empty() {
+                            parts.push(format!(
+                                "{} item(s) failed: {}",
+                                summary.failed.len(),
+                                summary.failed[0].1
+                            ));
+                        }
+                        self.state.status_message = Some(parts.join(" "));
+                    }
+                }
+                IoEvent::ArchiveDirLoaded {
+                    pane,
+                    tab_id,
+                    archive_path,
+                    inner_dir,
+                    result,
+                } => {
+                    if let Some(tab) = self.state.pane_mut(pane).tab_by_id_mut(tab_id) {
+                        tab.apply_archive_entries(archive_path, inner_dir, result);
+                    }
+                }
+                IoEvent::ExtractFinished {
+                    task_id,
+                    dest_dir,
+                    summary,
+                } => {
+                    self.state.tasks.remove(task_id);
+                    let mut set = HashSet::new();
+                    set.insert(dest_dir);
+                    self.refresh_tabs_for_dirs(&set);
+
+                    if !summary.rejected_unsafe.is_empty()
+                        || !summary.failed.is_empty()
+                        || summary.cancelled
+                    {
+                        let mut parts = Vec::new();
+                        if summary.cancelled {
+                            parts.push(format!(
+                                "Extraction cancelled ({} extracted).",
+                                summary.extracted_count
+                            ));
+                        }
+                        if !summary.rejected_unsafe.is_empty() {
+                            parts.push(format!(
+                                "Blocked {} unsafe Zip Slip path(s).",
+                                summary.rejected_unsafe.len()
+                            ));
+                        }
+                        if !summary.failed.is_empty() {
+                            parts.push(format!(
+                                "{} item(s) failed: {}",
+                                summary.failed.len(),
+                                summary.failed[0].1
+                            ));
+                        }
+                        self.state.status_message = Some(parts.join(" "));
+                    }
+                }
+            }
+        }
+
+        if self.state.tasks.is_empty() && !self.deferred_watch_dirs.is_empty() {
+            let deferred = std::mem::take(&mut self.deferred_watch_dirs);
+            self.refresh_tabs_for_dirs(&deferred);
+        }
+    }
+
+    fn refresh_tabs_for_dirs(&self, changed: &HashSet<PathBuf>) {
+        for side in [PaneSide::Left, PaneSide::Right] {
+            for tab in &self.state.pane(side).tabs {
+                if !tab.is_loading && changed.contains(&tab.current_path) {
+                    self.worker.send(IoCommand::ReadDir {
+                        pane: side,
+                        tab_id: tab.id,
+                        path: tab.current_path.clone(),
+                    });
+                }
+            }
+        }
+    }
+
+    fn sync_watched_dirs(&mut self) {
+        let desired = self.state.collect_watched_dirs();
+        if desired != self.last_watched_dirs {
+            self.last_watched_dirs = desired.clone();
+            self.worker.send(IoCommand::SyncWatchedDirs { dirs: desired });
+        }
+    }
+
+    fn handle_shortcut(
+        &mut self,
+        action: ShortcutAction,
+        text_input_focused: bool,
+        ctx: &egui::Context,
+    ) {
+        let side = self.state.active_side;
+        match action {
+            ShortcutAction::SwitchPane => {
+                self.state.toggle_active_side();
+                self.mark_state_dirty();
+            }
+            ShortcutAction::MoveCursor(delta) => {
+                self.state
+                    .active_pane_mut()
+                    .active_tab_mut()
+                    .move_cursor(delta);
+            }
+            ShortcutAction::PageUp => {
+                self.state
+                    .active_pane_mut()
+                    .active_tab_mut()
+                    .move_cursor(-15);
+            }
+            ShortcutAction::PageDown => {
+                self.state
+                    .active_pane_mut()
+                    .active_tab_mut()
+                    .move_cursor(15);
+            }
+            ShortcutAction::Home => {
+                self.state
+                    .active_pane_mut()
+                    .active_tab_mut()
+                    .set_cursor(0, true);
+            }
+            ShortcutAction::End => {
+                let tab = self.state.active_pane_mut().active_tab_mut();
+                let last = tab.visible_len().saturating_sub(1);
+                tab.set_cursor(last, true);
+            }
+            ShortcutAction::ToggleSelectAndAdvance => {
+                self.state
+                    .active_pane_mut()
+                    .active_tab_mut()
+                    .toggle_select_and_advance();
+            }
+            ShortcutAction::SelectAll => {
+                self.dispatch_app_action(AppAction::SelectAll, text_input_focused, ctx);
+            }
+            ShortcutAction::EnterSelected => {
+                let row = self.state.active_pane().active_tab().cursor_index;
+                self.open_row(side, row);
+            }
+            ShortcutAction::GoParent => {
+                self.dispatch_app_action(AppAction::GoParent, text_input_focused, ctx);
+            }
+            ShortcutAction::RefreshActive => {
+                self.dispatch_app_action(AppAction::Refresh, text_input_focused, ctx);
+            }
+            ShortcutAction::OpenRename => {
+                self.dispatch_app_action(AppAction::Rename, text_input_focused, ctx);
+            }
+            ShortcutAction::App(app_action) => {
+                self.dispatch_app_action(app_action, text_input_focused, ctx);
+            }
+            ShortcutAction::OpenSearch => {
+                self.dispatch_app_action(AppAction::OpenSearch, text_input_focused, ctx);
+            }
+            ShortcutAction::CloseSearch => {
+                self.state.search.close();
+            }
+            ShortcutAction::SearchMove(delta) => {
+                self.state.search.move_selection(delta);
+            }
+            ShortcutAction::SearchJump { opposite } => {
+                if let Some(idx) = self.state.search.selected_index {
+                    self.jump_to_search_result(idx, opposite);
+                }
+            }
+            ShortcutAction::NewTab => {
+                self.dispatch_app_action(AppAction::NewTab, text_input_focused, ctx);
+            }
+            ShortcutAction::CloseTab => {
+                self.dispatch_app_action(AppAction::CloseTab, text_input_focused, ctx);
+            }
+            ShortcutAction::NextTab => {
+                self.state.pane_mut(side).next_tab();
+                self.mark_state_dirty();
+            }
+            ShortcutAction::PrevTab => {
+                self.state.pane_mut(side).prev_tab();
+                self.mark_state_dirty();
+            }
+            ShortcutAction::OpenFilter => {
+                self.dispatch_app_action(AppAction::OpenFilter, text_input_focused, ctx);
+            }
+            ShortcutAction::EditPath => {
+                let tab = self.state.active_pane_mut().active_tab_mut();
+                tab.path_editing = true;
+                tab.focus_path_requested = true;
+                tab.path_input = tab.current_path.to_string_lossy().into_owned();
+            }
+            ShortcutAction::OpenMultiRename => {
+                self.dispatch_app_action(AppAction::MultiRename, text_input_focused, ctx);
+            }
+        }
+    }
+
+    fn dispatch_app_action(
+        &mut self,
+        action: AppAction,
+        text_input_focused: bool,
+        ctx: &egui::Context,
+    ) {
+        if !can_execute_action(&self.state, action, text_input_focused) {
+            return;
+        }
+        let side = self.state.active_side;
+        match action {
+            AppAction::QuickView => {
+                let next_open = !self.state.preview.is_open;
+                self.state.preview.set_open(next_open);
+                if next_open {
+                    self.sync_preview_cursor();
+                }
+            }
+            AppAction::OpenExternal => {
+                if let Some(entry) = self.state.active_pane().active_tab().cursor_entry()
+                    && !entry.is_dir
+                    && entry.name != ".."
+                {
+                    self.worker.send(IoCommand::OpenFile {
+                        path: entry.path.clone(),
+                    });
+                }
+            }
+            AppAction::CopyOrExtract => {
+                self.open_transfer_confirm(side, false);
+            }
+            AppAction::Move => {
+                self.open_transfer_confirm(side, true);
+            }
+            AppAction::Rename => {
+                let tab = self.state.active_pane().active_tab();
+                if let Some(entry) = tab.cursor_entry()
+                    && entry.name != ".."
+                {
+                    self.state.modal = Some(ActiveModal::Rename {
+                        pane: side,
+                        tab_id: tab.id,
+                        from: entry.path.clone(),
+                        is_dir: entry.is_dir,
+                        input: entry.name.clone(),
+                        error: None,
+                        just_opened: true,
+                    });
+                }
+            }
+            AppAction::MultiRename => {
+                self.open_multi_rename(side);
+            }
+            AppAction::CreateDir => {
+                let tab = self.state.active_pane().active_tab();
+                self.state.modal = Some(ActiveModal::Mkdir {
+                    pane: side,
+                    tab_id: tab.id,
+                    parent_dir: tab.current_path.clone(),
+                    input: String::new(),
+                    error: None,
+                    just_opened: true,
+                });
+            }
+            AppAction::TrashDelete => {
+                let tab = self.state.active_pane().active_tab();
+                let paths = tab.collect_target_paths();
+                if paths.is_empty() {
+                    return;
+                }
+                if self.state.preferences.confirm_trash {
+                    self.state.modal = Some(ActiveModal::ConfirmTrash {
+                        pane: side,
+                        tab_id: tab.id,
+                        source_dir: tab.current_path.clone(),
+                        paths,
+                    });
+                } else {
+                    let source_dir = tab.current_path.clone();
+                    let tab_id = tab.id;
+                    let label = format!("Moving {} item(s) to Trash", paths.len());
+                    let (task_id, cancel_flag) = self.state.tasks.insert_new(
+                        TaskKind::Trash,
+                        label,
+                        paths.len(),
+                        side,
+                        tab_id,
+                        source_dir.clone(),
+                    );
+                    self.worker.send(IoCommand::TrashEntries {
+                        task_id,
+                        pane: side,
+                        tab_id,
+                        source_dir,
+                        paths,
+                        cancel_flag,
+                    });
+                }
+            }
+            AppAction::RevealInSystemFileManager => {
+                let path = self.state.active_pane().active_tab().current_path.clone();
+                self.worker.send(IoCommand::OpenFile { path });
+            }
+            AppAction::Quit => {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            AppAction::SelectAll => {
+                self.state
+                    .active_pane_mut()
+                    .active_tab_mut()
+                    .select_all_visible();
+            }
+            AppAction::DeselectAll => {
+                self.state.active_pane_mut().active_tab_mut().deselect_all();
+            }
+            AppAction::InvertSelection => {
+                self.state
+                    .active_pane_mut()
+                    .active_tab_mut()
+                    .invert_selection();
+            }
+            AppAction::OpenSearch => {
+                if !self.state.search.is_open || self.state.search.root_dir_input.trim().is_empty()
+                {
+                    let active_dir = self
+                        .state
+                        .active_pane()
+                        .active_tab()
+                        .current_path
+                        .to_string_lossy()
+                        .into_owned();
+                    self.state.search.root_dir_input = active_dir;
+                }
+                self.state.search.is_open = true;
+                self.state.search.focus_query_requested = true;
+            }
+            AppAction::NewTab => self.open_new_tab(side),
+            AppAction::CloseTab => {
+                let idx = self.state.pane(side).active_tab;
+                self.close_tab(side, idx);
+            }
+            AppAction::SwapPanes => {
+                if let Some(((left_id, new_left), (right_id, new_right))) =
+                    self.state.swap_pane_paths()
+                {
+                    self.state.left_pane.active_tab_mut().is_loading = true;
+                    self.state.right_pane.active_tab_mut().is_loading = true;
+                    self.worker.send(IoCommand::ReadDir {
+                        pane: PaneSide::Left,
+                        tab_id: left_id,
+                        path: new_left,
+                    });
+                    self.worker.send(IoCommand::ReadDir {
+                        pane: PaneSide::Right,
+                        tab_id: right_id,
+                        path: new_right,
+                    });
+                    self.mark_state_dirty();
+                }
+            }
+            AppAction::Refresh => self.refresh_pane(side),
+            AppAction::GoParent => self.navigate_parent(side),
+            AppAction::OpenFilter => {
+                let tab = self.state.active_pane_mut().active_tab_mut();
+                tab.filter_open = true;
+                tab.focus_filter_requested = true;
+            }
+            AppAction::ToggleHidden => {
+                let tab = self.state.pane_mut(side).active_tab_mut();
+                tab.toggle_hidden();
+                self.state.preferences.show_hidden_default = tab.show_hidden;
+                self.mark_state_dirty();
+            }
+            AppAction::ToggleTheme => {
+                let next = match self.state.preferences.theme_mode {
+                    ThemeMode::Dark => ThemeMode::Light,
+                    ThemeMode::Light => ThemeMode::Dark,
+                };
+                self.state.preferences.theme_mode = next;
+                apply_theme(ctx, next);
+                self.mark_state_dirty();
+            }
+            AppAction::ToggleSidebar => {
+                self.state.preferences.sidebar_open = !self.state.preferences.sidebar_open;
+                self.mark_state_dirty();
+            }
+            AppAction::IncreaseFileListFontSize => {
+                self.state.preferences.file_list_font_size =
+                    (self.state.preferences.file_list_font_size + 1.0)
+                        .clamp(MIN_FILE_LIST_FONT_SIZE, MAX_FILE_LIST_FONT_SIZE);
+                self.mark_state_dirty();
+            }
+            AppAction::DecreaseFileListFontSize => {
+                self.state.preferences.file_list_font_size =
+                    (self.state.preferences.file_list_font_size - 1.0)
+                        .clamp(MIN_FILE_LIST_FONT_SIZE, MAX_FILE_LIST_FONT_SIZE);
+                self.mark_state_dirty();
+            }
+            AppAction::SortBy(col) => {
+                self.state
+                    .pane_mut(side)
+                    .active_tab_mut()
+                    .toggle_or_set_sort(col);
+                self.mark_state_dirty();
+            }
+            AppAction::ToggleConfirmTrash => {
+                self.state.preferences.confirm_trash = !self.state.preferences.confirm_trash;
+                self.mark_state_dirty();
+            }
+            AppAction::SaveWorkspaceNow => {
+                if let Some(ref dir) = self.config_dir {
+                    let snapshot = snapshot_from_app_state(&self.state);
+                    self.worker.send(IoCommand::SaveAppState {
+                        config_dir: dir.clone(),
+                        snapshot,
+                    });
+                }
+            }
+            AppAction::ResetColumnWidths => {
+                self.state.column_widths = ColumnWidths::default();
+                self.state.column_reset_epoch = self.state.column_reset_epoch.wrapping_add(1);
+                self.mark_state_dirty();
+            }
+            AppAction::CopySelectedPathsToClipboard => {
+                let paths = self.state.active_pane().active_tab().collect_target_paths();
+                if !paths.is_empty() {
+                    let text = paths
+                        .iter()
+                        .map(|p| p.to_string_lossy().into_owned())
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    ctx.copy_text(text);
+                    self.state.status_message =
+                        Some(format!("Copied {} path(s) to clipboard.", paths.len()));
+                }
+            }
+            AppAction::OpenShortcutsHelp => {
+                self.state.modal = Some(ActiveModal::ShortcutsHelp);
+            }
+            AppAction::OpenAbout => {
+                self.state.modal = Some(ActiveModal::About);
+            }
+        }
+    }
+
+    fn open_multi_rename(&mut self, side: PaneSide) {
+        let tab = self.state.pane(side).active_tab();
+        if tab.archive_location.is_some() {
+            self.state.status_message = Some(
+                "Archive is read-only. Extract items to a folder first (F5).".to_string(),
+            );
+            return;
+        }
+        let target_paths = tab.collect_target_paths();
+        let entry_map: HashMap<&PathBuf, &crate::io::DirEntryInfo> =
+            tab.entries.iter().map(|e| (&e.path, e)).collect();
+
+        let targets: Vec<RenameTarget> = target_paths
+            .into_iter()
+            .filter_map(|p| {
+                let entry = entry_map.get(&p)?;
+                if entry.name == ".." {
+                    return None;
+                }
+                Some(RenameTarget {
+                    source_path: p,
+                    old_name: entry.name.clone(),
+                    is_dir: entry.is_dir,
+                })
+            })
+            .collect();
+
+        if targets.is_empty() {
+            self.state.status_message =
+                Some("No eligible entries selected for multi-rename.".to_string());
+            return;
+        }
+
+        let existing_siblings: HashSet<String> = tab
+            .entries
+            .iter()
+            .filter(|e| e.name != "..")
+            .map(|e| e.name.clone())
+            .collect();
+        let options = RenameOptions::default();
+        let plan = build_rename_plan(&targets, &existing_siblings, &options);
+
+        self.state.modal = Some(ActiveModal::MultiRename {
+            pane: side,
+            tab_id: tab.id,
+            parent_dir: tab.current_path.clone(),
+            targets,
+            existing_siblings,
+            options,
+            plan,
+            just_opened: true,
+        });
+    }
+
+    fn sync_preview_cursor(&mut self) {
+        if !self.state.preview.is_open {
+            return;
+        }
+        let cursor_path = self
+            .state
+            .active_pane()
+            .active_tab()
+            .cursor_entry()
+            .filter(|e| e.name != "..")
+            .map(|e| e.path.clone());
+        self.state.preview.on_cursor_path(cursor_path, Instant::now());
+        if let Some((request_id, path)) = self.state.preview.take_ready_request(Instant::now()) {
+            self.worker.send(IoCommand::LoadPreview {
+                request_id,
+                path,
+                max_bytes: DEFAULT_PREVIEW_MAX_BYTES,
+                max_lines: DEFAULT_PREVIEW_MAX_LINES,
+            });
+        }
+    }
+
+    fn open_new_tab(&mut self, side: PaneSide) {
+        let tab_id = self.state.alloc_tab_id();
+        let path = self.state.pane_mut(side).open_new_tab(tab_id);
+        self.worker.send(IoCommand::ReadDir {
+            pane: side,
+            tab_id,
+            path,
+        });
+        self.mark_state_dirty();
+    }
+
+    fn close_tab(&mut self, side: PaneSide, index: usize) {
+        let (left_default, right_default) = platform::default_start_dirs();
+        let fallback_dir = match side {
+            PaneSide::Left => left_default,
+            PaneSide::Right => right_default,
+        };
+        if let Some((tab_id, path)) = self.state.pane_mut(side).close_tab(index, fallback_dir) {
+            self.worker.send(IoCommand::ReadDir {
+                pane: side,
+                tab_id,
+                path,
+            });
+        }
+        self.mark_state_dirty();
+    }
+
+    fn open_transfer_confirm(&mut self, side: PaneSide, is_move: bool) {
+        let src_tab = self.state.pane(side).active_tab();
+        let sources = src_tab.collect_target_paths();
+        if sources.is_empty() {
+            return;
+        }
+        let opp_tab = self.state.pane(side.opposite()).active_tab();
+        if opp_tab.archive_location.is_some() {
+            self.state.status_message = Some(
+                "Opposite pane is inside a read-only archive. Switch it to a normal directory."
+                    .to_string(),
+            );
+            return;
+        }
+
+        if let Some(ref loc) = src_tab.archive_location {
+            if is_move {
+                self.state.status_message = Some(
+                    "Archive is read-only. Use F5 to extract items instead of moving.".to_string(),
+                );
+                return;
+            }
+            let selected_inner_paths: Vec<String> = sources
+                .iter()
+                .map(|p| p.to_string_lossy().replace('\\', "/"))
+                .collect();
+            let dest_dir = opp_tab.current_path.clone();
+            let tab_id = src_tab.id;
+            let archive_path = loc.archive_path.clone();
+            let inner_dir = loc.inner_dir.clone();
+            let label = format!("Extracting {} item(s)", selected_inner_paths.len());
+            let (task_id, cancel_flag) = self.state.tasks.insert_new(
+                TaskKind::Extract,
+                label,
+                selected_inner_paths.len(),
+                side,
+                tab_id,
+                dest_dir.clone(),
+            );
+            self.worker.send(IoCommand::ExtractArchive {
+                task_id,
+                archive_path,
+                inner_dir,
+                selected_inner_paths,
+                dest_dir,
+                cancel_flag,
+            });
+            return;
+        }
+
+        let source_tab_id = src_tab.id;
+        let source_dir = src_tab.current_path.clone();
+        let target_dir = opp_tab.current_path.clone();
+
+        if let Err(msg) = validate_transfer_paths(&sources, &target_dir, is_move) {
+            self.state.status_message = Some(msg);
+            return;
+        }
+
+        self.state.modal = Some(ActiveModal::ConfirmTransfer {
+            is_move,
+            source_pane: side,
+            source_tab_id,
+            source_dir,
+            target_dir,
+            sources,
+        });
+    }
+
+    fn handle_pane_action(&mut self, action: PaneViewAction, ctx: &egui::Context) {
+        match action {
+            PaneViewAction::FocusPane(side) => {
+                self.state.active_side = side;
+            }
+            PaneViewAction::SelectRow {
+                side,
+                row,
+                cmd_or_ctrl,
+                shift,
+            } => {
+                self.state
+                    .pane_mut(side)
+                    .active_tab_mut()
+                    .click_select_row(row, cmd_or_ctrl, shift);
+            }
+            PaneViewAction::OpenRow(side, row) => {
+                self.open_row(side, row);
+            }
+            PaneViewAction::NavigateTo(side, path) => {
+                self.navigate_to(side, path);
+            }
+            PaneViewAction::NavigateToInput(side, raw_input) => {
+                let tab_id = self.state.pane(side).active_tab().id;
+                self.worker.send(IoCommand::ResolveAndNavigate {
+                    pane: side,
+                    tab_id,
+                    raw_input,
+                });
+            }
+            PaneViewAction::GoParent(side) => {
+                self.navigate_parent(side);
+            }
+            PaneViewAction::Refresh(side) => {
+                self.refresh_pane(side);
+            }
+            PaneViewAction::ToggleHidden(side) => {
+                let tab = self.state.pane_mut(side).active_tab_mut();
+                tab.toggle_hidden();
+                self.state.preferences.show_hidden_default = tab.show_hidden;
+                self.mark_state_dirty();
+            }
+            PaneViewAction::ChangeSort(side, col) => {
+                self.state
+                    .pane_mut(side)
+                    .active_tab_mut()
+                    .toggle_or_set_sort(col);
+                self.mark_state_dirty();
+            }
+            PaneViewAction::NewTab(side) => {
+                self.open_new_tab(side);
+            }
+            PaneViewAction::CloseTab(side, idx) => {
+                self.close_tab(side, idx);
+            }
+            PaneViewAction::SwitchTab(side, idx) => {
+                let pane = self.state.pane_mut(side);
+                if idx < pane.tabs.len() {
+                    pane.active_tab = idx;
+                    self.mark_state_dirty();
+                }
+            }
+            PaneViewAction::ContextAppAction(side, app_action) => {
+                self.state.active_side = side;
+                self.dispatch_app_action(app_action, false, ctx);
+            }
+        }
+    }
+
+    fn navigate_to(&mut self, side: PaneSide, path: PathBuf) {
+        let tab = self.state.pane_mut(side).active_tab_mut();
+        tab.is_loading = true;
+        tab.error = None;
+        let tab_id = tab.id;
+        self.worker.send(IoCommand::ReadDir { pane: side, tab_id, path });
+        self.mark_state_dirty();
+    }
+
+    fn navigate_parent(&mut self, side: PaneSide) {
+        let tab = self.state.pane_mut(side).active_tab_mut();
+        if let Some(loc) = tab.archive_location.clone() {
+            if loc.inner_dir.is_empty() {
+                let host_parent = loc
+                    .archive_path
+                    .parent()
+                    .map(|p| p.to_path_buf())
+                    .unwrap_or_else(|| tab.current_path.clone());
+                tab.pending_focus_path = Some(loc.archive_path);
+                self.navigate_to(side, host_parent);
+            } else {
+                let parent_inner = loc
+                    .inner_dir
+                    .rsplit_once('/')
+                    .map(|(p, _)| p.to_string())
+                    .unwrap_or_default();
+                let tab_id = tab.id;
+                tab.is_loading = true;
+                self.worker.send(IoCommand::ReadArchiveDir {
+                    pane: side,
+                    tab_id,
+                    archive_path: loc.archive_path,
+                    inner_dir: parent_inner,
+                });
+            }
+            return;
+        }
+
+        let current = tab.current_path.clone();
+        if let Some(parent) = current.parent() {
+            self.navigate_to(side, parent.to_path_buf());
+        }
+    }
+
+    fn refresh_pane(&mut self, side: PaneSide) {
+        let tab = self.state.pane_mut(side).active_tab_mut();
+        tab.is_loading = true;
+        let tab_id = tab.id;
+        if let Some(ref loc) = tab.archive_location {
+            self.worker.send(IoCommand::ReadArchiveDir {
+                pane: side,
+                tab_id,
+                archive_path: loc.archive_path.clone(),
+                inner_dir: loc.inner_dir.clone(),
+            });
+        } else {
+            let path = tab.current_path.clone();
+            self.worker.send(IoCommand::ReadDir { pane: side, tab_id, path });
+        }
+    }
+
+    fn open_row(&mut self, side: PaneSide, row: usize) {
+        let tab = self.state.pane(side).active_tab();
+        let in_archive = tab.archive_location.clone();
+        let entry = tab.visible_entry(row).cloned();
+        let tab_id = tab.id;
+        let Some(entry) = entry else {
+            return;
+        };
+
+        if let Some(loc) = in_archive {
+            if entry.is_dir {
+                let next_inner = entry.path.to_string_lossy().replace('\\', "/");
+                self.state.pane_mut(side).active_tab_mut().is_loading = true;
+                self.worker.send(IoCommand::ReadArchiveDir {
+                    pane: side,
+                    tab_id,
+                    archive_path: loc.archive_path,
+                    inner_dir: next_inner,
+                });
+            } else {
+                self.state.status_message = Some(
+                    "Archive is read-only. Press F5 to extract this file to the opposite pane."
+                        .to_string(),
+                );
+            }
+            return;
+        }
+
+        if entry.is_dir {
+            self.navigate_to(side, entry.path);
+        } else if is_supported_archive(&entry.path) {
+            self.state.pane_mut(side).active_tab_mut().is_loading = true;
+            self.worker.send(IoCommand::ReadArchiveDir {
+                pane: side,
+                tab_id,
+                archive_path: entry.path,
+                inner_dir: String::new(),
+            });
+        } else {
+            self.worker.send(IoCommand::OpenFile { path: entry.path });
+        }
+    }
+
+    fn start_search(&mut self) {
+        let active_dir = self.state.active_pane().active_tab().current_path.clone();
+        let root_dir = parse_search_root(&self.state.search.root_dir_input, &active_dir);
+        let query = self.state.search.query.clone();
+        if query.trim().is_empty() {
+            return;
+        }
+        let case_sensitive = self.state.search.case_sensitive;
+        let include_hidden = self.state.search.include_hidden;
+        let max_results = self.state.search.max_results;
+        let (search_id, cancel_flag) = self.state.search.begin_search();
+        self.worker.send(IoCommand::StartSearch {
+            search_id,
+            root_dir,
+            query,
+            case_sensitive,
+            include_hidden,
+            max_results,
+            cancel_flag,
+        });
+    }
+
+    fn jump_to_search_result(&mut self, index: usize, opposite: bool) {
+        let Some(item) = self.state.search.results.get(index).cloned() else {
+            return;
+        };
+        let (target_dir, focus_path) = compute_jump_target(&item);
+        let target_side = if opposite {
+            self.state.active_side.opposite()
+        } else {
+            self.state.active_side
+        };
+
+        self.state.active_side = target_side;
+        self.state.search.results_focused = false;
+        let tab = self.state.pane_mut(target_side).active_tab_mut();
+        tab.pending_focus_path = focus_path;
+        self.navigate_to(target_side, target_dir);
+    }
+
+    fn handle_search_panel_action(&mut self, action: SearchPanelAction) {
+        match action {
+            SearchPanelAction::StartSearch => self.start_search(),
+            SearchPanelAction::StopSearch => self.state.search.cancel_active(),
+            SearchPanelAction::ClearResults => self.state.search.clear_results(),
+            SearchPanelAction::ClosePanel => self.state.search.close(),
+            SearchPanelAction::UseActivePaneRoot => {
+                self.state.search.root_dir_input = self
+                    .state
+                    .active_pane()
+                    .active_tab()
+                    .current_path
+                    .to_string_lossy()
+                    .into_owned();
+            }
+            SearchPanelAction::UseOppositePaneRoot => {
+                let opp = self.state.active_side.opposite();
+                self.state.search.root_dir_input = self
+                    .state
+                    .pane(opp)
+                    .active_tab()
+                    .current_path
+                    .to_string_lossy()
+                    .into_owned();
+            }
+            SearchPanelAction::FocusResults => {
+                self.state.search.results_focused = true;
+                if self.state.search.selected_index.is_none()
+                    && !self.state.search.results.is_empty()
+                {
+                    self.state.search.selected_index = Some(0);
+                    self.state.search.scroll_to_selected = true;
+                }
+            }
+            SearchPanelAction::SelectRow(idx) => {
+                self.state.search.selected_index = Some(idx);
+                self.state.search.results_focused = true;
+            }
+            SearchPanelAction::JumpToResult { index, opposite } => {
+                self.jump_to_search_result(index, opposite);
+            }
+        }
+    }
+}
+
+impl eframe::App for FileManagerApp {
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        let size = ctx.content_rect().size();
+        self.state.sync_window_size(size.x, size.y);
+        self.drain_worker_events();
+        self.sync_watched_dirs();
+        self.sync_preview_cursor();
+        self.flush_debounced_save();
+    }
+
+    fn on_exit(&mut self) {
+        if let Some(ref dir) = self.config_dir
+            && self.debouncer.is_dirty()
+        {
+            let snapshot = snapshot_from_app_state(&self.state);
+            let _ = save_state_to_dir(dir, &snapshot);
+        }
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let modal_open = self.state.modal.is_some();
+        let text_input_focused = ui.ctx().egui_wants_keyboard_input();
+        let shortcuts = collect_shortcuts(
+            ui.ctx(),
+            modal_open,
+            self.state.search.is_open,
+            self.state.search.results_focused,
+        );
+        let ctx = ui.ctx().clone();
+        for action in shortcuts {
+            self.handle_shortcut(action, text_input_focused, &ctx);
+        }
+
+        if let Some(menu_action) = render_main_menu_bar(ui, &self.state, text_input_focused) {
+            self.dispatch_app_action(menu_action, text_input_focused, &ctx);
+        }
+        if let Some(toolbar_action) = render_icon_toolbar(ui, &self.state, text_input_focused) {
+            self.dispatch_app_action(toolbar_action, text_input_focused, &ctx);
+        }
+        if let Some(clicked_action) = render_function_key_bar(ui, &self.state, text_input_focused) {
+            self.dispatch_app_action(clicked_action, text_input_focused, &ctx);
+        }
+
+        if self.state.search.is_open {
+            let active_dir = self.state.active_pane().active_tab().current_path.clone();
+            let opposite_dir = self
+                .state
+                .pane(self.state.active_side.opposite())
+                .active_tab()
+                .current_path
+                .clone();
+            let search_actions =
+                render_search_panel(ui, &mut self.state.search, &active_dir, &opposite_dir);
+            for action in search_actions {
+                self.handle_search_panel_action(action);
+            }
+        }
+
+        if self.state.preview.is_open && render_preview_panel(ui, &mut self.state.preview) {
+            self.state.preview.set_open(false);
+        }
+
+        let sidebar_actions = render_sidebar(ui, &mut self.state);
+        for action in sidebar_actions {
+            match action {
+                SidebarAction::Navigate { path, opposite } => {
+                    let target_side = if opposite {
+                        self.state.active_side.opposite()
+                    } else {
+                        self.state.active_side
+                    };
+                    self.state.active_side = target_side;
+                    self.navigate_to(target_side, path);
+                }
+                SidebarAction::ToggleSidebar => {
+                    self.dispatch_app_action(AppAction::ToggleSidebar, text_input_focused, &ctx);
+                }
+                SidebarAction::App(app_action) => {
+                    self.dispatch_app_action(app_action, text_input_focused, &ctx);
+                }
+            }
+        }
+
+        egui::CentralPanel::default().show(ui, |ui| {
+            let mut pending_actions = Vec::new();
+            let active_side = self.state.active_side;
+
+            let task_bar_height = if !self.state.tasks.is_empty() { 26.0 } else { 0.0 };
+            let status_bar_height = if self.state.status_message.is_some() { 24.0 } else { 0.0 };
+            let available_height = ui.available_height() - task_bar_height - status_bar_height;
+
+            ui.allocate_ui_with_layout(
+                egui::Vec2::new(ui.available_width(), available_height.max(100.0)),
+                egui::Layout::left_to_right(egui::Align::Min),
+                |ui| {
+                    let pane_width = ((ui.available_width() - 6.0) * 0.5).max(120.0);
+                    let pane_height = ui.available_height();
+
+                    let column_widths = self.state.column_widths;
+                    let column_reset_epoch = self.state.column_reset_epoch;
+                    let theme_mode = self.state.preferences.theme_mode;
+                    let file_list_font_size = self.state.preferences.file_list_font_size;
+                    let left_in_archive =
+                        self.state.left_pane.active_tab().archive_location.is_some();
+                    let right_in_archive = self
+                        .state
+                        .right_pane
+                        .active_tab()
+                        .archive_location
+                        .is_some();
+
+                    ui.allocate_ui_with_layout(
+                        egui::Vec2::new(pane_width, pane_height),
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| {
+                            pending_actions.extend(render_pane(
+                                ui,
+                                PaneSide::Left,
+                                &mut self.state.left_pane,
+                                &PaneRenderConfig {
+                                    is_active: active_side == PaneSide::Left,
+                                    opp_in_archive: right_in_archive,
+                                    modal_open,
+                                    column_widths: &column_widths,
+                                    column_reset_epoch,
+                                    theme_mode,
+                                    file_list_font_size,
+                                },
+                            ));
+                        },
+                    );
+
+                    ui.add_space(6.0);
+
+                    ui.allocate_ui_with_layout(
+                        egui::Vec2::new(pane_width, pane_height),
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| {
+                            pending_actions.extend(render_pane(
+                                ui,
+                                PaneSide::Right,
+                                &mut self.state.right_pane,
+                                &PaneRenderConfig {
+                                    is_active: active_side == PaneSide::Right,
+                                    opp_in_archive: left_in_archive,
+                                    modal_open,
+                                    column_widths: &column_widths,
+                                    column_reset_epoch,
+                                    theme_mode,
+                                    file_list_font_size,
+                                },
+                            ));
+                        },
+                    );
+                },
+            );
+
+            if !self.state.tasks.is_empty() {
+                for task in self.state.tasks.iter() {
+                    ui.horizontal(|ui| {
+                        let progress = if task.bytes_total > 0 {
+                            (task.bytes_done as f32) / (task.bytes_total as f32)
+                        } else if task.total > 0 {
+                            (task.completed as f32) / (task.total as f32)
+                        } else {
+                            0.0
+                        };
+                        let item_label = task.current_item.as_deref().unwrap_or("");
+                        let bytes_text = if task.bytes_total > 0 {
+                            format!(
+                                " [{}/{}]",
+                                format_bytes(task.bytes_done),
+                                format_bytes(task.bytes_total)
+                            )
+                        } else {
+                            String::new()
+                        };
+                        ui.label(format!(
+                            "{} ({}/{}){} {}",
+                            task.label, task.completed, task.total, bytes_text, item_label
+                        ));
+                        ui.add(
+                            egui::ProgressBar::new(progress)
+                                .desired_width(160.0)
+                                .show_percentage(),
+                        );
+                        if task.is_cancelling() {
+                            ui.label("Cancelling...");
+                        } else if ui.small_button("Cancel").clicked() {
+                            task.cancel();
+                        }
+                    });
+                }
+            }
+
+            if let Some(msg) = self.state.status_message.clone() {
+                ui.horizontal(|ui| {
+                    ui.colored_label(egui::Color32::from_rgb(220, 100, 100), msg);
+                    if ui.small_button("Dismiss").clicked() {
+                        self.state.status_message = None;
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let mut open = self.state.preview.is_open;
+                        if ui
+                            .toggle_value(&mut open, "Preview (F3)")
+                            .on_hover_text("Toggle Quick View / Preview panel (F3 / Ctrl+Q)")
+                            .changed()
+                        {
+                            self.state.preview.set_open(open);
+                        }
+                    });
+                });
+            } else {
+                ui.horizontal(|ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let mut open = self.state.preview.is_open;
+                        if ui
+                            .toggle_value(&mut open, "Preview (F3)")
+                            .on_hover_text("Toggle Quick View / Preview panel (F3 / Ctrl+Q)")
+                            .changed()
+                        {
+                            self.state.preview.set_open(open);
+                        }
+                    });
+                });
+            }
+
+            for action in pending_actions {
+                self.handle_pane_action(action, &ctx);
+            }
+        });
+
+        if let Some(mut modal) = self.state.modal.take() {
+            match render_modal(ui.ctx(), &mut modal) {
+                DialogAction::None => {
+                    self.state.modal = Some(modal);
+                }
+                DialogAction::Cancel => {}
+                DialogAction::SubmitMkdir {
+                    pane,
+                    tab_id,
+                    parent_dir,
+                    name,
+                } => {
+                    self.worker.send(IoCommand::CreateDir {
+                        pane,
+                        tab_id,
+                        parent_dir,
+                        name,
+                    });
+                }
+                DialogAction::SubmitRename {
+                    pane,
+                    tab_id,
+                    from,
+                    new_name,
+                } => {
+                    self.worker.send(IoCommand::RenameEntry {
+                        pane,
+                        tab_id,
+                        from,
+                        new_name,
+                    });
+                }
+                DialogAction::SubmitTrash {
+                    pane,
+                    tab_id,
+                    source_dir,
+                    paths,
+                } => {
+                    let label = format!("Moving {} item(s) to Trash", paths.len());
+                    let (task_id, cancel_flag) = self.state.tasks.insert_new(
+                        TaskKind::Trash,
+                        label,
+                        paths.len(),
+                        pane,
+                        tab_id,
+                        source_dir.clone(),
+                    );
+                    self.worker.send(IoCommand::TrashEntries {
+                        task_id,
+                        pane,
+                        tab_id,
+                        source_dir,
+                        paths,
+                        cancel_flag,
+                    });
+                }
+                DialogAction::SubmitTransfer {
+                    is_move,
+                    source_pane,
+                    source_tab_id,
+                    source_dir,
+                    target_dir,
+                    sources,
+                } => {
+                    let kind = if is_move {
+                        TaskKind::Move
+                    } else {
+                        TaskKind::Copy
+                    };
+                    let verb = if is_move { "Moving" } else { "Copying" };
+                    let label = format!("{verb} {} item(s)", sources.len());
+                    let (task_id, cancel_flag) = self.state.tasks.insert_new(
+                        kind,
+                        label,
+                        sources.len(),
+                        source_pane,
+                        source_tab_id,
+                        source_dir.clone(),
+                    );
+                    let cmd = if is_move {
+                        IoCommand::MoveEntries {
+                            task_id,
+                            source_pane,
+                            source_tab_id,
+                            source_dir,
+                            sources,
+                            target_dir,
+                            cancel_flag,
+                        }
+                    } else {
+                        IoCommand::CopyEntries {
+                            task_id,
+                            source_pane,
+                            source_tab_id,
+                            source_dir,
+                            sources,
+                            target_dir,
+                            cancel_flag,
+                        }
+                    };
+                    self.worker.send(cmd);
+                }
+                DialogAction::ResolveConflict {
+                    task_id,
+                    resolution,
+                } => {
+                    self.worker.send(IoCommand::ResolveConflict {
+                        task_id,
+                        resolution,
+                    });
+                    if let Some((next_id, next_conflict)) = self.state.conflict_queue.pop_front() {
+                        let rename_input = next_conflict.suggested_name.clone();
+                        self.state.modal = Some(ActiveModal::Conflict {
+                            task_id: next_id,
+                            conflict: next_conflict,
+                            rename_input,
+                            rename_mode: false,
+                            error: None,
+                            just_opened: true,
+                        });
+                    }
+                }
+                DialogAction::SubmitBatchRename {
+                    pane,
+                    tab_id,
+                    parent_dir,
+                    plan,
+                } => {
+                    self.worker.send(IoCommand::BatchRename {
+                        pane,
+                        tab_id,
+                        parent_dir,
+                        plan,
+                        cancel_flag: Arc::new(AtomicBool::new(false)),
+                    });
+                }
+            }
+        }
+
+        self.sync_preview_cursor();
+        if self.state.preview.has_pending_debounce() {
+            ui.ctx().request_repaint_after(Duration::from_millis(105));
+        }
+        self.sync_watched_dirs();
+    }
+}

@@ -1,0 +1,306 @@
+pub mod actions;
+pub mod pane;
+pub mod persist;
+pub mod preview;
+pub mod search;
+pub mod tasks;
+
+use crate::io::platform::{build_sidebar_sections, SidebarSections};
+use crate::io::rename::{RenameOptions, RenamePlan, RenameTarget};
+use crate::io::FileConflict;
+use pane::PaneState;
+use persist::{build_pane_from_persisted, ColumnWidths, PersistedAppState, Preferences};
+use preview::PreviewState;
+use search::SearchState;
+use std::collections::{HashSet, VecDeque};
+use std::path::PathBuf;
+use tasks::TaskRegistry;
+
+/// Which pane currently holds keyboard focus.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PaneSide {
+    Left,
+    Right,
+}
+
+impl PaneSide {
+    /// Returns the opposite pane side (destination for dual-pane operations).
+    pub fn opposite(self) -> Self {
+        match self {
+            Self::Left => Self::Right,
+            Self::Right => Self::Left,
+        }
+    }
+}
+
+/// Modal dialog currently blocking underlying pane shortcuts.
+#[derive(Debug, Clone)]
+pub enum ActiveModal {
+    Mkdir {
+        pane: PaneSide,
+        tab_id: u64,
+        parent_dir: PathBuf,
+        input: String,
+        error: Option<String>,
+        just_opened: bool,
+    },
+    Rename {
+        pane: PaneSide,
+        tab_id: u64,
+        from: PathBuf,
+        is_dir: bool,
+        input: String,
+        error: Option<String>,
+        just_opened: bool,
+    },
+    ConfirmTrash {
+        pane: PaneSide,
+        tab_id: u64,
+        source_dir: PathBuf,
+        paths: Vec<PathBuf>,
+    },
+    ConfirmTransfer {
+        is_move: bool,
+        source_pane: PaneSide,
+        source_tab_id: u64,
+        source_dir: PathBuf,
+        target_dir: PathBuf,
+        sources: Vec<PathBuf>,
+    },
+    Conflict {
+        task_id: u64,
+        conflict: FileConflict,
+        rename_input: String,
+        rename_mode: bool,
+        error: Option<String>,
+        just_opened: bool,
+    },
+    MultiRename {
+        pane: PaneSide,
+        tab_id: u64,
+        parent_dir: PathBuf,
+        targets: Vec<RenameTarget>,
+        existing_siblings: HashSet<String>,
+        options: RenameOptions,
+        plan: RenamePlan,
+        just_opened: bool,
+    },
+    ShortcutsHelp,
+    About,
+}
+
+/// UI state for the collapsible left navigation sidebar.
+pub struct SidebarState {
+    pub sections: SidebarSections,
+    pub quick_expanded: bool,
+    pub favorites_expanded: bool,
+    pub locations_expanded: bool,
+}
+
+impl Default for SidebarState {
+    fn default() -> Self {
+        Self {
+            sections: build_sidebar_sections(),
+            quick_expanded: true,
+            favorites_expanded: true,
+            locations_expanded: true,
+        }
+    }
+}
+
+/// Root application state shared across UI rendering and event handling.
+pub struct AppState {
+    pub left_pane: PaneState,
+    pub right_pane: PaneState,
+    pub active_side: PaneSide,
+    pub modal: Option<ActiveModal>,
+    pub conflict_queue: VecDeque<(u64, FileConflict)>,
+    pub tasks: TaskRegistry,
+    pub search: SearchState,
+    pub preview: PreviewState,
+    pub sidebar: SidebarState,
+    pub column_widths: ColumnWidths,
+    pub column_reset_epoch: u64,
+    pub last_window_size: Option<(i32, i32)>,
+    pub preferences: Preferences,
+    pub status_message: Option<String>,
+    next_tab_id: u64,
+}
+
+impl AppState {
+    /// Creates initial dual-pane state starting at `left_dir` and `right_dir`.
+    pub fn new(left_dir: PathBuf, right_dir: PathBuf) -> Self {
+        Self {
+            left_pane: PaneState::new(1, left_dir),
+            right_pane: PaneState::new(2, right_dir),
+            active_side: PaneSide::Left,
+            modal: None,
+            conflict_queue: VecDeque::new(),
+            tasks: TaskRegistry::new(),
+            search: SearchState::new(),
+            preview: PreviewState::new(),
+            sidebar: SidebarState::default(),
+            column_widths: ColumnWidths::default(),
+            column_reset_epoch: 0,
+            last_window_size: None,
+            preferences: Preferences::default(),
+            status_message: None,
+            next_tab_id: 3,
+        }
+    }
+
+    /// Restores `AppState` from a sanitized `PersistedAppState` snapshot.
+    pub fn from_persisted(persisted: &PersistedAppState, warning: Option<String>) -> Self {
+        let mut next_tab_id = 1u64;
+        let left_pane = build_pane_from_persisted(&persisted.left_pane, &mut next_tab_id);
+        let right_pane = build_pane_from_persisted(&persisted.right_pane, &mut next_tab_id);
+        Self {
+            left_pane,
+            right_pane,
+            active_side: persisted.active_side.into(),
+            modal: None,
+            conflict_queue: VecDeque::new(),
+            tasks: TaskRegistry::new(),
+            search: SearchState::new(),
+            preview: PreviewState::new(),
+            sidebar: SidebarState::default(),
+            column_widths: persisted.column_widths.clamped(),
+            column_reset_epoch: 0,
+            last_window_size: None,
+            preferences: persisted.preferences.clamped(),
+            status_message: warning,
+            next_tab_id,
+        }
+    }
+
+    /// Allocates a unique tab identifier for future tabs.
+    pub fn alloc_tab_id(&mut self) -> u64 {
+        let id = self.next_tab_id;
+        self.next_tab_id += 1;
+        id
+    }
+
+    /// Resets column widths to defaults whenever the application window size changes.
+    pub fn sync_window_size(&mut self, width: f32, height: f32) {
+        let dims = (width.round() as i32, height.round() as i32);
+        if self.last_window_size != Some(dims) {
+            self.last_window_size = Some(dims);
+            self.column_widths = ColumnWidths::default();
+            self.column_reset_epoch = self.column_reset_epoch.wrapping_add(1);
+        }
+    }
+
+    /// Returns a reference to the currently active pane.
+    pub fn active_pane(&self) -> &PaneState {
+        self.pane(self.active_side)
+    }
+
+    /// Returns a mutable reference to the currently active pane.
+    pub fn active_pane_mut(&mut self) -> &mut PaneState {
+        self.pane_mut(self.active_side)
+    }
+
+    /// Returns a reference to the specified pane.
+    pub fn pane(&self, side: PaneSide) -> &PaneState {
+        match side {
+            PaneSide::Left => &self.left_pane,
+            PaneSide::Right => &self.right_pane,
+        }
+    }
+
+    /// Returns a mutable reference to the specified pane.
+    pub fn pane_mut(&mut self, side: PaneSide) -> &mut PaneState {
+        match side {
+            PaneSide::Left => &mut self.left_pane,
+            PaneSide::Right => &mut self.right_pane,
+        }
+    }
+
+    /// Switches keyboard focus between the Left and Right panes.
+    pub fn toggle_active_side(&mut self) {
+        self.active_side = self.active_side.opposite();
+    }
+
+    /// Returns `(left_tab_id, new_left_path), (right_tab_id, new_right_path)` for swapping
+    /// active pane directories, or `None` if either active tab is inside an archive.
+    pub fn swap_pane_paths(&self) -> Option<((u64, PathBuf), (u64, PathBuf))> {
+        let left_tab = self.left_pane.active_tab();
+        let right_tab = self.right_pane.active_tab();
+        if left_tab.archive_location.is_some() || right_tab.archive_location.is_some() {
+            return None;
+        }
+        Some((
+            (left_tab.id, right_tab.current_path.clone()),
+            (right_tab.id, left_tab.current_path.clone()),
+        ))
+    }
+
+    /// Collects the deduplicated set of host directories currently open across all tabs.
+    pub fn collect_watched_dirs(&self) -> HashSet<PathBuf> {
+        let mut dirs = HashSet::new();
+        for tab in &self.left_pane.tabs {
+            if tab.archive_location.is_none() {
+                dirs.insert(tab.current_path.clone());
+            }
+        }
+        for tab in &self.right_pane.tabs {
+            if tab.archive_location.is_none() {
+                dirs.insert(tab.current_path.clone());
+            }
+        }
+        dirs
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    #[test]
+    fn collect_watched_dirs_deduplicates_across_tabs_and_updates_on_close() {
+        let dir_a = TempDir::new().expect("tempdir a");
+        let dir_b = TempDir::new().expect("tempdir b");
+        let mut app = AppState::new(dir_a.path().to_path_buf(), dir_a.path().to_path_buf());
+
+        // Left and Right both open dir_a -> deduplicated to 1 entry
+        assert_eq!(app.collect_watched_dirs().len(), 1);
+
+        // Open new tab on Right and navigate to dir_b -> 2 entries
+        let id = app.alloc_tab_id();
+        app.right_pane.open_new_tab(id);
+        app.right_pane.active_tab_mut().current_path = dir_b.path().to_path_buf();
+        assert_eq!(app.collect_watched_dirs().len(), 2);
+
+        // Close that tab -> back to 1 entry
+        app.right_pane.close_tab(1, dir_a.path().to_path_buf());
+        assert_eq!(app.collect_watched_dirs().len(), 1);
+    }
+
+    #[test]
+    fn sync_window_size_resets_column_widths_on_resize_only() {
+        let dir = TempDir::new().expect("tempdir");
+        let mut app = AppState::new(dir.path().to_path_buf(), dir.path().to_path_buf());
+        app.column_widths = ColumnWidths {
+            name: 350.0,
+            size: 120.0,
+            modified: 190.0,
+        };
+
+        // Startup sync resets to defaults and bumps epoch.
+        app.sync_window_size(1200.0, 800.0);
+        assert_eq!(app.column_widths, ColumnWidths::default());
+        assert_eq!(app.column_reset_epoch, 1);
+
+        // Simulate user adjustment while window size stays unchanged.
+        app.column_widths.size = 110.0;
+        app.sync_window_size(1200.2, 799.8);
+        assert_eq!(app.column_widths.size, 110.0);
+        assert_eq!(app.column_reset_epoch, 1);
+
+        // Resizing the window resets back to defaults and bumps epoch.
+        app.sync_window_size(1440.0, 900.0);
+        assert_eq!(app.column_widths, ColumnWidths::default());
+        assert_eq!(app.column_reset_epoch, 2);
+    }
+}
