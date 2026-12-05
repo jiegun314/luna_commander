@@ -23,12 +23,15 @@ pub fn is_hidden(path: &Path, name: &str) -> bool {
 
     #[cfg(windows)]
     {
+        if name.starts_with('.') {
+            return true;
+        }
         use std::os::windows::fs::MetadataExt;
         const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
         if let Ok(meta) = std::fs::symlink_metadata(path) {
             return (meta.file_attributes() & FILE_ATTRIBUTE_HIDDEN) != 0;
         }
-        name.starts_with('.')
+        false
     }
 
     #[cfg(not(any(unix, windows)))]
@@ -80,6 +83,7 @@ pub fn build_sidebar_sections() -> SidebarSections {
         },
     ];
 
+    #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
     let mut favorites = vec![
         SidebarEntry {
             label: "桌面".to_string(),
