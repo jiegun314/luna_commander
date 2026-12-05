@@ -1,18 +1,28 @@
 use crate::state::actions::{can_execute_action, AppAction};
 use crate::state::pane::SortColumn;
-use crate::state::persist::ThemeMode;
+use crate::state::persist::{AccentColor, ThemeMode};
 use crate::state::AppState;
 use crate::ui::icons::{
     ghost_toolbar_button, icon_label_job, icon_label_with_check_job, menu_icon_for_action,
     toolbar_icon_for_action,
 };
-use crate::ui::theme::palette;
+use crate::ui::theme::palette_with_accent;
 use egui::{Color32, CornerRadius, MenuBar, Stroke};
 use lucide_icons::Icon;
 
 /// Configures a lightweight, macOS-inspired transparent style for top-level menu bar buttons.
+#[cfg(test)]
 pub fn configure_top_menu_bar_style(style: &mut egui::Style, theme_mode: ThemeMode) {
-    let pal = palette(theme_mode);
+    configure_top_menu_bar_style_with_accent(style, theme_mode, AccentColor::SystemBlue);
+}
+
+/// Configures top-level menu bar button style using `(theme_mode, accent)`.
+pub fn configure_top_menu_bar_style_with_accent(
+    style: &mut egui::Style,
+    theme_mode: ThemeMode,
+    accent: AccentColor,
+) {
+    let pal = palette_with_accent(theme_mode, accent);
     style.spacing.button_padding = egui::vec2(8.0, 3.0);
     style.spacing.item_spacing = egui::vec2(4.0, 4.0);
 
@@ -46,7 +56,8 @@ pub fn render_main_menu_bar(
 ) -> Option<AppAction> {
     let mut triggered = None;
     let theme_mode = state.preferences.theme_mode;
-    let pal = palette(theme_mode);
+    let accent_color = state.preferences.accent_color;
+    let pal = palette_with_accent(theme_mode, accent_color);
 
     egui::Panel::top("main_menu_bar")
         .frame(
@@ -55,7 +66,7 @@ pub fn render_main_menu_bar(
                 .inner_margin(egui::Margin::symmetric(8, 3)),
         )
         .show(ui, |ui| {
-            configure_top_menu_bar_style(ui.style_mut(), theme_mode);
+            configure_top_menu_bar_style_with_accent(ui.style_mut(), theme_mode, accent_color);
             MenuBar::new().ui(ui, |ui| {
             let tab = state.active_pane().active_tab();
             let in_archive = tab.archive_location.is_some();
@@ -358,6 +369,32 @@ pub fn render_main_menu_bar(
                     state.preferences.theme_mode == ThemeMode::Dark,
                     &mut triggered,
                 );
+                let accent_label = match state.preferences.accent_color {
+                    AccentColor::SystemBlue => "强调色 (macOS 系统蓝)",
+                    AccentColor::LunaPurple => "强调色 (Luna 星夜紫)",
+                };
+                ui.menu_button(icon_label_job(Icon::Palette, 16.0, accent_label, 13.5), |ui| {
+                    ui.spacing_mut().item_spacing.y = 6.0;
+                    ui.spacing_mut().button_padding = egui::vec2(8.0, 5.0);
+                    menu_check(
+                        ui,
+                        state,
+                        text_input_focused,
+                        AppAction::SetAccentColor(AccentColor::SystemBlue),
+                        "macOS 系统蓝 (System Blue)",
+                        state.preferences.accent_color == AccentColor::SystemBlue,
+                        &mut triggered,
+                    );
+                    menu_check(
+                        ui,
+                        state,
+                        text_input_focused,
+                        AppAction::SetAccentColor(AccentColor::LunaPurple),
+                        "Luna 星夜紫 (Luna Purple)",
+                        state.preferences.accent_color == AccentColor::LunaPurple,
+                        &mut triggered,
+                    );
+                });
                 menu_action(
                     ui,
                     state,
@@ -383,6 +420,14 @@ pub fn render_main_menu_bar(
                     text_input_focused,
                     AppAction::OpenShortcutsHelp,
                     "快捷键速查表",
+                    &mut triggered,
+                );
+                menu_action(
+                    ui,
+                    state,
+                    text_input_focused,
+                    AppAction::CheckForUpdates,
+                    "检查更新...",
                     &mut triggered,
                 );
                 menu_action(
@@ -416,7 +461,7 @@ pub fn render_icon_toolbar(
     let tab = state.active_pane().active_tab();
     let in_archive = tab.archive_location.is_some();
 
-    let pal = palette(state.preferences.theme_mode);
+    let pal = palette_with_accent(state.preferences.theme_mode, state.preferences.accent_color);
     egui::Panel::top("icon_toolbar")
         .frame(
             egui::Frame::NONE
@@ -637,7 +682,7 @@ fn menu_button_widget(
 ) -> egui::Button<'static> {
     let tab = state.active_pane().active_tab();
     let theme_mode = state.preferences.theme_mode;
-    let pal = palette(theme_mode);
+    let pal = palette_with_accent(theme_mode, state.preferences.accent_color);
     let icon = menu_icon_for_action(
         action,
         tab.show_hidden,
@@ -704,7 +749,7 @@ fn toolbar_btn(
     let enabled = can_execute_action(state, action, text_input_focused);
     let tab = state.active_pane().active_tab();
     let theme_mode = state.preferences.theme_mode;
-    let pal = palette(theme_mode);
+    let pal = palette_with_accent(theme_mode, state.preferences.accent_color);
     let icon = toolbar_icon_for_action(
         action,
         tab.show_hidden,

@@ -73,6 +73,59 @@ impl IoWorker {
                                 worker_ctx.request_repaint();
                             }
                         }
+                        IoCommand::OpenUrl { url } => {
+                            if let Err(message) = platform::open_url(&url) {
+                                let _ = worker_event_tx.send(IoEvent::ActionError { message });
+                                worker_ctx.request_repaint();
+                            }
+                        }
+                        IoCommand::CheckForUpdates { mirror_prefix } => {
+                            let tx = worker_event_tx.clone();
+                            let ctx = worker_ctx.clone();
+                            std::thread::spawn(move || {
+                                let result =
+                                    crate::io::updater::check_for_updates(mirror_prefix.as_deref());
+                                let _ = tx.send(IoEvent::UpdateCheckFinished { result });
+                                ctx.request_repaint();
+                            });
+                        }
+                        IoCommand::DownloadUpdate {
+                            url,
+                            file_name,
+                            dest_dir,
+                            mirror_prefix,
+                            cancel_flag,
+                        } => {
+                            let tx = worker_event_tx.clone();
+                            let ctx = worker_ctx.clone();
+                            std::thread::spawn(move || {
+                                let mut last_emit = std::time::Instant::now()
+                                    .checked_sub(std::time::Duration::from_secs(1))
+                                    .unwrap_or_else(std::time::Instant::now);
+                                let result = crate::io::updater::download_release_asset(
+                                    &url,
+                                    mirror_prefix.as_deref(),
+                                    &dest_dir,
+                                    &file_name,
+                                    &cancel_flag,
+                                    |downloaded, total| {
+                                        let now = std::time::Instant::now();
+                                        if now.duration_since(last_emit).as_millis() >= 80
+                                            || total == Some(downloaded)
+                                        {
+                                            last_emit = now;
+                                            let _ = tx.send(IoEvent::UpdateDownloadProgress {
+                                                downloaded,
+                                                total,
+                                            });
+                                            ctx.request_repaint();
+                                        }
+                                    },
+                                );
+                                let _ = tx.send(IoEvent::UpdateDownloadFinished { result });
+                                ctx.request_repaint();
+                            });
+                        }
                         IoCommand::CreateDir {
                             pane,
                             tab_id,

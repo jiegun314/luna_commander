@@ -681,4 +681,26 @@ mod tests {
         assert_eq!(summary.extracted_count, 0);
         assert!(!dest_dir.join("f0.txt").exists());
     }
+
+    #[test]
+    fn sanitize_archive_rel_path_blocks_drive_prefix_backslash_and_traversal() {
+        for unsafe_path in [
+            "",
+            "/",
+            "/etc/passwd",
+            r"C:\Windows\System32\evil.dll",
+            r"..\..\escaped.txt",
+            "foo/../../bar.txt",
+            "bad\0name.txt",
+        ] {
+            assert!(
+                sanitize_archive_rel_path(unsafe_path).is_err(),
+                "expected '{unsafe_path}' to be rejected"
+            );
+        }
+        assert_eq!(
+            sanitize_archive_rel_path("dir/sub/file.txt").unwrap(),
+            PathBuf::from("dir").join("sub").join("file.txt")
+        );
+    }
 }

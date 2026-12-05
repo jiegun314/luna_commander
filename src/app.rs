@@ -3,6 +3,7 @@ use crate::io::ops::validate_transfer_paths;
 use crate::io::preview::{DEFAULT_PREVIEW_MAX_BYTES, DEFAULT_PREVIEW_MAX_LINES};
 use crate::io::rename::{build_rename_plan, RenameOptions, RenameTarget};
 use crate::io::search::compute_jump_target;
+use crate::io::updater::CURRENT_VERSION;
 use crate::io::worker::IoWorker;
 use crate::io::{platform, IoCommand, IoEvent, TransferMode};
 use crate::state::actions::{can_execute_action, AppAction};
@@ -12,7 +13,7 @@ use crate::state::persist::{
     MIN_FILE_LIST_FONT_SIZE,
 };
 use crate::state::tasks::TaskKind;
-use crate::state::{ActiveModal, AppState, PaneSide};
+use crate::state::{ActiveModal, AppState, PaneSide, UpdateStatus};
 use crate::ui::dialogs::{render_modal, DialogAction};
 use crate::ui::function_bar::render_function_key_bar;
 use crate::ui::menu_bar::{render_icon_toolbar, render_main_menu_bar};
@@ -24,7 +25,7 @@ use crate::ui::sidebar::{render_sidebar, SidebarAction};
 use crate::ui::theme::apply_theme;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -54,7 +55,11 @@ impl FileManagerApp {
         } else {
             AppState::new(fallback_left, fallback_right)
         };
-        apply_theme(&cc.egui_ctx, state.preferences.theme_mode);
+        apply_theme(
+            &cc.egui_ctx,
+            state.preferences.theme_mode,
+            state.preferences.accent_color,
+        );
 
         let last_watched_dirs = state.collect_watched_dirs();
         worker.send(IoCommand::SyncWatchedDirs {
@@ -417,6 +422,25 @@ impl FileManagerApp {
                         self.state.status_message = Some(parts.join(" "));
                     }
                 }
+                IoEvent::UpdateCheckFinished { result } => {
+                    self.state.update_status = match result {
+                        Ok(Some(info)) => UpdateStatus::Available(info),
+                        Ok(None) => UpdateStatus::UpToDate {
+                            checked_version: CURRENT_VERSION.to_string(),
+                        },
+                        Err(err) => UpdateStatus::Error(err),
+                    };
+                }
+                IoEvent::UpdateDownloadProgress { downloaded, total } => {
+                    self.state.update_status = UpdateStatus::Downloading { downloaded, total };
+                }
+                IoEvent::UpdateDownloadFinished { result } => {
+                    self.state.update_cancel = None;
+                    self.state.update_status = match result {
+                        Ok(path) => UpdateStatus::Downloaded(path),
+                        Err(err) => UpdateStatus::Error(err),
+                    };
+                }
             }
         }
 
@@ -736,7 +760,12 @@ impl FileManagerApp {
                     ThemeMode::Light => ThemeMode::Dark,
                 };
                 self.state.preferences.theme_mode = next;
-                apply_theme(ctx, next);
+                apply_theme(ctx, next, self.state.preferences.accent_color);
+                self.mark_state_dirty();
+            }
+            AppAction::SetAccentColor(accent) => {
+                self.state.preferences.accent_color = accent;
+                apply_theme(ctx, self.state.preferences.theme_mode, accent);
                 self.mark_state_dirty();
             }
             AppAction::ToggleSidebar => {
@@ -795,6 +824,18 @@ impl FileManagerApp {
             }
             AppAction::OpenShortcutsHelp => {
                 self.state.modal = Some(ActiveModal::ShortcutsHelp);
+            }
+            AppAction::CheckForUpdates => {
+                self.state.modal = Some(ActiveModal::About);
+                self.state.update_status = UpdateStatus::Checking;
+                let mirror = self.state.update_mirror_input.trim().to_string();
+                let mirror_prefix = if mirror.is_empty() {
+                    None
+                } else {
+                    Some(mirror)
+                };
+                self.worker
+                    .send(IoCommand::CheckForUpdates { mirror_prefix });
             }
             AppAction::OpenAbout => {
                 self.state.modal = Some(ActiveModal::About);
@@ -1333,6 +1374,7 @@ impl eframe::App for FileManagerApp {
                     let column_widths = self.state.column_widths;
                     let column_reset_epoch = self.state.column_reset_epoch;
                     let theme_mode = self.state.preferences.theme_mode;
+                    let accent_color = self.state.preferences.accent_color;
                     let file_list_font_size = self.state.preferences.file_list_font_size;
                     let left_in_archive =
                         self.state.left_pane.active_tab().archive_location.is_some();
@@ -1358,6 +1400,7 @@ impl eframe::App for FileManagerApp {
                                     column_widths: &column_widths,
                                     column_reset_epoch,
                                     theme_mode,
+                                    accent_color,
                                     file_list_font_size,
                                 },
                             ));
@@ -1381,6 +1424,7 @@ impl eframe::App for FileManagerApp {
                                     column_widths: &column_widths,
                                     column_reset_epoch,
                                     theme_mode,
+                                    accent_color,
                                     file_list_font_size,
                                 },
                             ));
@@ -1465,7 +1509,12 @@ impl eframe::App for FileManagerApp {
         });
 
         if let Some(mut modal) = self.state.modal.take() {
-            match render_modal(ui.ctx(), &mut modal) {
+            match render_modal(
+                ui.ctx(),
+                &mut modal,
+                &self.state.update_status,
+                &mut self.state.update_mirror_input,
+            ) {
                 DialogAction::None => {
                     self.state.modal = Some(modal);
                 }
@@ -1599,6 +1648,56 @@ impl eframe::App for FileManagerApp {
                         plan,
                         cancel_flag: Arc::new(AtomicBool::new(false)),
                     });
+                }
+                DialogAction::CheckForUpdates => {
+                    self.state.modal = Some(modal);
+                    self.state.update_status = UpdateStatus::Checking;
+                    let mirror = self.state.update_mirror_input.trim().to_string();
+                    let mirror_prefix = if mirror.is_empty() {
+                        None
+                    } else {
+                        Some(mirror)
+                    };
+                    self.worker
+                        .send(IoCommand::CheckForUpdates { mirror_prefix });
+                }
+                DialogAction::DownloadUpdate { url, file_name } => {
+                    self.state.modal = Some(modal);
+                    let cancel_flag = Arc::new(AtomicBool::new(false));
+                    self.state.update_cancel = Some(cancel_flag.clone());
+                    self.state.update_status = UpdateStatus::Downloading {
+                        downloaded: 0,
+                        total: None,
+                    };
+                    let dest_dir = platform::default_downloads_dir();
+                    let mirror = self.state.update_mirror_input.trim().to_string();
+                    let mirror_prefix = if mirror.is_empty() {
+                        None
+                    } else {
+                        Some(mirror)
+                    };
+                    self.worker.send(IoCommand::DownloadUpdate {
+                        url,
+                        file_name,
+                        dest_dir,
+                        mirror_prefix,
+                        cancel_flag,
+                    });
+                }
+                DialogAction::CancelUpdateDownload => {
+                    self.state.modal = Some(modal);
+                    if let Some(flag) = &self.state.update_cancel {
+                        flag.store(true, Ordering::Relaxed);
+                    }
+                }
+                DialogAction::OpenUrl(url) => {
+                    self.state.modal = Some(modal);
+                    self.worker.send(IoCommand::OpenUrl { url });
+                }
+                DialogAction::RevealDownloadedUpdate(path) => {
+                    self.state.modal = Some(modal);
+                    let target = path.parent().map(PathBuf::from).unwrap_or(path);
+                    self.worker.send(IoCommand::OpenFile { path: target });
                 }
             }
         }

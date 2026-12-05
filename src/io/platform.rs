@@ -182,3 +182,35 @@ pub fn open_with_system(path: &Path) -> Result<(), String> {
         .map(|_| ())
         .map_err(|e| format!("Failed to open '{}': {e}", path.display()))
 }
+
+/// Opens an HTTP/HTTPS URL in the operating system's default web browser.
+pub fn open_url(url: &str) -> Result<(), String> {
+    if !url.starts_with("https://") && !url.starts_with("http://") {
+        return Err(format!("Unsupported URL scheme: '{url}'"));
+    }
+
+    #[cfg(target_os = "macos")]
+    let status = std::process::Command::new("/usr/bin/open")
+        .arg(url)
+        .spawn();
+
+    #[cfg(target_os = "windows")]
+    let status = std::process::Command::new("cmd")
+        .args(["/C", "start", ""])
+        .arg(url)
+        .spawn();
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let status = std::process::Command::new("xdg-open").arg(url).spawn();
+
+    status
+        .map(|_| ())
+        .map_err(|e| format!("Failed to open URL '{url}': {e}"))
+}
+
+/// Returns the user's Downloads directory (falling back to temp dir if unavailable).
+pub fn default_downloads_dir() -> PathBuf {
+    directories::UserDirs::new()
+        .and_then(|u| u.download_dir().map(Path::to_path_buf))
+        .unwrap_or_else(std::env::temp_dir)
+}

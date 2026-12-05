@@ -318,4 +318,26 @@ mod tests {
         // Missing path -> clear error
         assert!(resolve_user_path_input("~/does_not_exist", Some(home.path())).is_err());
     }
+
+    #[test]
+    fn resolve_user_path_input_trims_whitespace_and_handles_deep_cjk_spaces() {
+        let root = TempDir::new().expect("tempdir");
+        let deep_dir = root.path().join("level 1").join("中文 目录 [v2]");
+        let deep_file = deep_dir.join("notes (final) #1.txt");
+        fs::create_dir_all(&deep_dir).unwrap();
+        fs::write(&deep_file, b"ok").unwrap();
+
+        let padded_dir = format!("   {}   ", deep_dir.display());
+        let (resolved_dir, focus) = resolve_user_path_input(&padded_dir, Some(root.path())).unwrap();
+        assert_eq!(resolved_dir, deep_dir);
+        assert!(focus.is_none());
+
+        let (resolved_parent, focus_file) =
+            resolve_user_path_input("  ~/level 1/中文 目录 [v2]/notes (final) #1.txt  ", Some(root.path()))
+                .unwrap();
+        assert_eq!(resolved_parent, deep_dir);
+        assert_eq!(focus_file, Some(deep_file));
+
+        assert!(resolve_user_path_input("   ", Some(root.path())).is_err());
+    }
 }

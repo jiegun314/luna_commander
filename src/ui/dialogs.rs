@@ -1,8 +1,11 @@
 use crate::io::ops::validate_entry_name;
 use crate::io::rename::{build_rename_plan, RenameItemStatus, RenamePlan};
+use crate::io::updater::{GITHUB_OWNER, GITHUB_REPO};
 use crate::io::ConflictResolution;
-use crate::state::{ActiveModal, PaneSide};
+use crate::state::persist::ThemeMode;
+use crate::state::{ActiveModal, PaneSide, UpdateStatus};
 use crate::ui::pane_view::{format_bytes, format_modified};
+use crate::ui::theme::{current_accent_color, palette_with_accent};
 use egui::text::{CCursor, CCursorRange};
 use egui::{Color32, Key, Modifiers};
 use std::path::PathBuf;
@@ -76,10 +79,23 @@ pub enum DialogAction {
         parent_dir: PathBuf,
         plan: RenamePlan,
     },
+    CheckForUpdates,
+    DownloadUpdate {
+        url: String,
+        file_name: String,
+    },
+    CancelUpdateDownload,
+    OpenUrl(String),
+    RevealDownloadedUpdate(PathBuf),
 }
 
-/// Renders the currently active modal dialog (if any) and returns its action.
-pub fn render_modal(ctx: &egui::Context, modal: &mut ActiveModal) -> DialogAction {
+/// Renders the currently active modal dialog (if any) with live online update state.
+pub fn render_modal(
+    ctx: &egui::Context,
+    modal: &mut ActiveModal,
+    update_status: &UpdateStatus,
+    update_mirror_input: &mut String,
+) -> DialogAction {
     let esc_pressed = ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
     if esc_pressed {
         surrender_current_focus(ctx);
@@ -158,7 +174,7 @@ pub fn render_modal(ctx: &egui::Context, modal: &mut ActiveModal) -> DialogActio
                 let mut confirm = enter_pressed;
                 let mut cancel = false;
                 ui.horizontal(|ui| {
-                    if ui.button("Create").clicked() {
+                    if ui.add(primary_confirm_button(ctx, "Create")).clicked() {
                         confirm = true;
                     }
                     if ui.button("Cancel").clicked() {
@@ -227,7 +243,7 @@ pub fn render_modal(ctx: &egui::Context, modal: &mut ActiveModal) -> DialogActio
                 let mut confirm = enter_pressed;
                 let mut cancel = false;
                 ui.horizontal(|ui| {
-                    if ui.button("Rename").clicked() {
+                    if ui.add(primary_confirm_button(ctx, "Rename")).clicked() {
                         confirm = true;
                     }
                     if ui.button("Cancel").clicked() {
@@ -295,7 +311,7 @@ pub fn render_modal(ctx: &egui::Context, modal: &mut ActiveModal) -> DialogActio
                 let mut confirm = enter_pressed;
                 let mut cancel = false;
                 ui.horizontal(|ui| {
-                    if ui.button("Move to Trash").clicked() {
+                    if ui.add(primary_confirm_button(ctx, "Move to Trash")).clicked() {
                         confirm = true;
                     }
                     if ui.button("Cancel").clicked() {
@@ -335,7 +351,7 @@ pub fn render_modal(ctx: &egui::Context, modal: &mut ActiveModal) -> DialogActio
                 let mut confirm = enter_pressed;
                 let mut cancel = false;
                 ui.horizontal(|ui| {
-                    if ui.button(verb).clicked() {
+                    if ui.add(primary_confirm_button(ctx, verb)).clicked() {
                         confirm = true;
                     }
                     if ui.button("Cancel").clicked() {
@@ -426,7 +442,7 @@ pub fn render_modal(ctx: &egui::Context, modal: &mut ActiveModal) -> DialogActio
                     ui.add_space(6.0);
                     let mut submit_rename = enter_pressed;
                     ui.horizontal(|ui| {
-                        if ui.button("Apply Rename").clicked() {
+                        if ui.add(primary_confirm_button(ctx, "Apply Rename")).clicked() {
                             submit_rename = true;
                         }
                         if ui.button("Suggest").clicked() {
@@ -684,7 +700,10 @@ pub fn render_modal(ctx: &egui::Context, modal: &mut ActiveModal) -> DialogActio
                 let mut execute = false;
                 ui.horizontal(|ui| {
                     if ui
-                        .add_enabled(plan.can_execute(), egui::Button::new("Execute Rename"))
+                        .add_enabled(
+                            plan.can_execute(),
+                            primary_confirm_button(ctx, "Execute Rename"),
+                        )
                         .clicked()
                     {
                         execute = true;
@@ -826,6 +845,134 @@ pub fn render_modal(ctx: &egui::Context, modal: &mut ActiveModal) -> DialogActio
                         }
                     });
 
+                ui.add_space(10.0);
+                ui.separator();
+                ui.add_space(6.0);
+
+                ui.horizontal(|ui| {
+                    ui.strong("在线更新 (GitHub Releases)");
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let releases_url =
+                            format!("https://github.com/{GITHUB_OWNER}/{GITHUB_REPO}/releases");
+                        if ui.link("打开发布页").clicked() {
+                            action = DialogAction::OpenUrl(releases_url);
+                        }
+                    });
+                });
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.label("镜像前缀 (可选):");
+                    ui.add_sized(
+                        [260.0, 24.0],
+                        crate::ui::centered_singleline(update_mirror_input)
+                            .hint_text("例如 https://ghfast.top/"),
+                    );
+                    let is_busy = matches!(
+                        update_status,
+                        UpdateStatus::Checking | UpdateStatus::Downloading { .. }
+                    );
+                    if ui
+                        .add_enabled(!is_busy, primary_confirm_button(ctx, "检查更新"))
+                        .clicked()
+                    {
+                        action = DialogAction::CheckForUpdates;
+                    }
+                });
+                ui.add_space(6.0);
+                match update_status {
+                    UpdateStatus::Idle => {
+                        ui.weak("支持自动读取环境变量代理（HTTPS_PROXY / HTTP_PROXY）及可选镜像加速。");
+                    }
+                    UpdateStatus::Checking => {
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.label("正在连接 GitHub 检查最新版本...");
+                        });
+                    }
+                    UpdateStatus::UpToDate { checked_version } => {
+                        ui.colored_label(
+                            Color32::from_rgb(46, 160, 67),
+                            format!("当前已是最新版本（v{checked_version}）。"),
+                        );
+                    }
+                    UpdateStatus::Available(info) => {
+                        ui.colored_label(
+                            Color32::from_rgb(46, 160, 67),
+                            format!("发现新版本：{} (v{})", info.tag_name, info.version),
+                        );
+                        if !info.notes.trim().is_empty() {
+                            let preview: String =
+                                info.notes.trim().lines().take(3).collect::<Vec<_>>().join("\n");
+                            ui.add_space(2.0);
+                            ui.weak(preview);
+                        }
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            if let Some(asset) = &info.asset {
+                                let size_text = format_bytes(asset.size);
+                                if ui
+                                    .add(primary_confirm_button(
+                                        ctx,
+                                        &format!("下载安装包 ({size_text})"),
+                                    ))
+                                    .clicked()
+                                {
+                                    action = DialogAction::DownloadUpdate {
+                                        url: asset.download_url.clone(),
+                                        file_name: asset.name.clone(),
+                                    };
+                                }
+                            } else {
+                                ui.weak("未匹配到当前平台的预编译安装包，请前往发布页手动下载。");
+                            }
+                            if ui.button("浏览器打开该版本").clicked() {
+                                action = DialogAction::OpenUrl(info.html_url.clone());
+                            }
+                        });
+                    }
+                    UpdateStatus::Downloading { downloaded, total } => {
+                        let frac = total
+                            .filter(|&t| t > 0)
+                            .map(|t| (*downloaded as f32 / t as f32).clamp(0.0, 1.0));
+                        let label = match total {
+                            Some(t) if *t > 0 => format!(
+                                "正在下载：{} / {} ({:.0}%)",
+                                format_bytes(*downloaded),
+                                format_bytes(*t),
+                                frac.unwrap_or(0.0) * 100.0
+                            ),
+                            _ => format!("正在下载：{}", format_bytes(*downloaded)),
+                        };
+                        ui.horizontal(|ui| {
+                            ui.add(
+                                egui::ProgressBar::new(frac.unwrap_or(0.0))
+                                    .desired_width(340.0)
+                                    .text(label),
+                            );
+                            if ui.button("取消").clicked() {
+                                action = DialogAction::CancelUpdateDownload;
+                            }
+                        });
+                    }
+                    UpdateStatus::Downloaded(path) => {
+                        ui.colored_label(
+                            Color32::from_rgb(46, 160, 67),
+                            format!("下载完成：{}", path.display()),
+                        );
+                        ui.add_space(4.0);
+                        if ui
+                            .add(primary_confirm_button(ctx, "打开下载目录 / 安装包"))
+                            .clicked()
+                        {
+                            action = DialogAction::RevealDownloadedUpdate(path.clone());
+                        }
+                    }
+                    UpdateStatus::Error(err) => {
+                        ui.colored_label(Color32::from_rgb(220, 75, 75), format!("更新失败：{err}"));
+                        ui.weak("可尝试设置 HTTPS_PROXY 环境变量、填写镜像前缀，或点击右上角“打开发布页”手动下载。");
+                    }
+                }
+
                 ui.add_space(12.0);
                 ui.separator();
                 ui.add_space(6.0);
@@ -839,6 +986,17 @@ pub fn render_modal(ctx: &egui::Context, modal: &mut ActiveModal) -> DialogActio
         });
 
     action
+}
+
+fn primary_confirm_button(ctx: &egui::Context, label: &str) -> egui::Button<'static> {
+    let mode = if ctx.global_style().visuals.dark_mode {
+        ThemeMode::Dark
+    } else {
+        ThemeMode::Light
+    };
+    let pal = palette_with_accent(mode, current_accent_color(ctx));
+    egui::Button::new(egui::RichText::new(label).color(pal.accent_on_primary))
+        .fill(pal.accent_primary)
 }
 
 fn surrender_current_focus(ctx: &egui::Context) {

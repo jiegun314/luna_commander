@@ -127,6 +127,13 @@ pub enum ThemeMode {
     Light,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum AccentColor {
+    #[default]
+    SystemBlue,
+    LunaPurple,
+}
+
 pub const DEFAULT_FILE_LIST_FONT_SIZE: f32 = 14.0;
 pub const MIN_FILE_LIST_FONT_SIZE: f32 = 11.0;
 pub const MAX_FILE_LIST_FONT_SIZE: f32 = 24.0;
@@ -138,6 +145,7 @@ pub struct Preferences {
     pub confirm_trash: bool,
     pub watch_debounce_ms: u64,
     pub theme_mode: ThemeMode,
+    pub accent_color: AccentColor,
     pub sidebar_open: bool,
     pub file_list_font_size: f32,
 }
@@ -149,6 +157,7 @@ impl Default for Preferences {
             confirm_trash: true,
             watch_debounce_ms: 200,
             theme_mode: ThemeMode::Dark,
+            accent_color: AccentColor::SystemBlue,
             sidebar_open: true,
             file_list_font_size: DEFAULT_FILE_LIST_FONT_SIZE,
         }
@@ -168,6 +177,7 @@ impl Preferences {
             confirm_trash: self.confirm_trash,
             watch_debounce_ms: self.watch_debounce_ms.clamp(50, 2000),
             theme_mode: self.theme_mode,
+            accent_color: self.accent_color,
             sidebar_open: self.sidebar_open,
             file_list_font_size: font_size,
         }
@@ -464,6 +474,7 @@ mod tests {
                 confirm_trash: false,
                 watch_debounce_ms: 250,
                 theme_mode: ThemeMode::Light,
+                accent_color: AccentColor::LunaPurple,
                 sidebar_open: false,
                 file_list_font_size: 16.0,
             },
@@ -503,6 +514,7 @@ mod tests {
         assert_eq!(partial.active_side, PersistedPaneSide::Right);
         assert_eq!(partial.left_pane.tabs.len(), 1);
         assert_eq!(partial.column_widths, ColumnWidths::default());
+        assert_eq!(partial.preferences.accent_color, AccentColor::SystemBlue);
     }
 
     #[test]
@@ -571,5 +583,38 @@ mod tests {
         assert!(!debouncer.take_if_ready(t0 + Duration::from_millis(500)));
         assert!(debouncer.take_if_ready(t0 + Duration::from_millis(700)));
         assert!(!debouncer.is_dirty());
+    }
+
+    #[test]
+    fn accent_color_persistence_and_legacy_fallback() {
+        let dir = TempDir::new().expect("tempdir");
+        let pane_dir = dir.path().join("pane");
+        fs::create_dir_all(&pane_dir).unwrap();
+
+        let mut app = AppState::new(pane_dir.clone(), pane_dir.clone());
+        let mut debouncer = PersistenceDebouncer::new(Duration::from_millis(400));
+        assert_eq!(app.preferences.accent_color, AccentColor::SystemBlue);
+
+        app.preferences.theme_mode = ThemeMode::Light;
+        app.preferences.accent_color = AccentColor::LunaPurple;
+        debouncer.mark_dirty(Instant::now());
+        assert!(debouncer.is_dirty());
+
+        let snap = snapshot_from_app_state(&app);
+        save_state_to_dir(dir.path(), &snap).expect("save");
+        let (loaded, warn) = load_state_from_dir(dir.path(), &pane_dir, &pane_dir);
+        assert!(warn.is_none());
+        assert_eq!(loaded.preferences.theme_mode, ThemeMode::Light);
+        assert_eq!(loaded.preferences.accent_color, AccentColor::LunaPurple);
+
+        // Legacy JSON missing accent_color falls back cleanly to SystemBlue
+        fs::write(
+            dir.path().join(STATE_FILENAME),
+            br#"{"preferences":{"theme_mode":"Dark"}}"#,
+        )
+        .unwrap();
+        let (legacy, warn2) = load_state_from_dir(dir.path(), &pane_dir, &pane_dir);
+        assert!(warn2.is_none());
+        assert_eq!(legacy.preferences.accent_color, AccentColor::SystemBlue);
     }
 }

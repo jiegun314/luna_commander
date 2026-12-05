@@ -4,7 +4,7 @@ use crate::state::actions::AppAction;
 use crate::state::pane::SortColumn;
 use crate::state::persist::ThemeMode;
 use crate::ui::fonts::LUCIDE_FONT_KEY;
-use crate::ui::theme::palette;
+use crate::ui::theme::{current_accent_color, palette_with_accent};
 use egui::text::{LayoutJob, TextFormat};
 use egui::{Color32, FontFamily, FontId, RichText};
 use lucide_icons::Icon;
@@ -84,7 +84,7 @@ fn ghost_button_impl(
     }
 
     if ui.is_rect_visible(rect) {
-        let pal = palette(theme_mode);
+        let pal = palette_with_accent(theme_mode, current_accent_color(ui.ctx()));
         let (fill, stroke, text_fg, icon_fg) = if !enabled {
             (
                 pal.ghost_btn_inactive_bg,
@@ -410,9 +410,11 @@ pub fn menu_icon_for_action(
         AppAction::SaveWorkspaceNow => Icon::Save,
         AppAction::ResetColumnWidths => Icon::RotateCcw,
         AppAction::OpenShortcutsHelp => Icon::Keyboard,
+        AppAction::CheckForUpdates => Icon::Download,
         AppAction::OpenAbout => Icon::Info,
         AppAction::IncreaseFileListFontSize => Icon::ZoomIn,
         AppAction::DecreaseFileListFontSize => Icon::ZoomOut,
+        AppAction::SetAccentColor(_) => Icon::Palette,
         _ => return None,
     })
 }
@@ -546,9 +548,11 @@ mod tests {
             AppAction::SaveWorkspaceNow,
             AppAction::ResetColumnWidths,
             AppAction::OpenShortcutsHelp,
+            AppAction::CheckForUpdates,
             AppAction::OpenAbout,
             AppAction::IncreaseFileListFontSize,
             AppAction::DecreaseFileListFontSize,
+            AppAction::SetAccentColor(crate::state::persist::AccentColor::LunaPurple),
         ];
         for act in menu_actions {
             assert!(

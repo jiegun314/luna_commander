@@ -2,14 +2,15 @@ use crate::io::archive::is_supported_archive;
 use crate::io::DirEntryInfo;
 use crate::state::actions::{can_execute_for_tab, AppAction};
 use crate::state::pane::{split_breadcrumb_segments, PaneState, SortColumn};
-use crate::state::persist::{ColumnWidths, ThemeMode};
+use crate::state::persist::{AccentColor, ColumnWidths, ThemeMode};
 use crate::state::PaneSide;
 use crate::ui::icons::{
     entry_icon, ghost_icon_button, icon_colored, icon_label_job, icon_rich_text,
     menu_icon_for_action, COMPACT_ICON_BUTTON_SIZE,
 };
 use crate::ui::theme::{
-    clamp_row_height, classify_row_state, palette, RowVisualState, DEFAULT_TABLE_ROW_HEIGHT,
+    clamp_row_height, classify_row_state, palette_with_accent, RowVisualState,
+    DEFAULT_TABLE_ROW_HEIGHT,
 };
 use egui::text::{CCursor, CCursorRange};
 use egui::{Align, RichText, Sense, Stroke, Vec2};
@@ -49,6 +50,7 @@ pub struct PaneRenderConfig<'a> {
     pub column_widths: &'a ColumnWidths,
     pub column_reset_epoch: u64,
     pub theme_mode: ThemeMode,
+    pub accent_color: AccentColor,
     pub file_list_font_size: f32,
 }
 
@@ -64,7 +66,7 @@ pub fn render_pane(
     let opp_in_archive = cfg.opp_in_archive;
     let modal_open = cfg.modal_open;
     let column_widths = cfg.column_widths;
-    let pal = palette(cfg.theme_mode);
+    let pal = palette_with_accent(cfg.theme_mode, cfg.accent_color);
 
     let border_color = if is_active {
         pal.active_border.gamma_multiply(0.85)
@@ -429,12 +431,21 @@ pub fn render_pane(
                 Vec2::new(ui.available_width(), table_height),
                 egui::Layout::top_down(Align::Min),
                 |ui| {
+                    ui.set_min_size(Vec2::new(ui.available_width(), table_height));
+                    if !is_active {
+                        ui.visuals_mut().selection.bg_fill = pal.inactive_selection_fill;
+                        ui.visuals_mut().selection.stroke = Stroke::NONE;
+                    }
                     let font_size = cfg.file_list_font_size.clamp(11.0, 24.0);
                     let icon_size = (font_size + 2.5).clamp(13.0, 26.0);
                     let row_height =
                         clamp_row_height((font_size + 12.0).max(DEFAULT_TABLE_ROW_HEIGHT));
                     ui.spacing_mut().interact_size.y = row_height;
                     let row_count = tab.visible_len();
+                    let header_height = 24.0;
+                    let body_height = (table_height - header_height - 4.0).max(0.0);
+                    let min_filler_rows = (body_height / row_height).floor().max(0.0) as usize;
+                    let total_rows = row_count.max(min_filler_rows);
                     let scroll_to = if tab.scroll_to_cursor {
                         tab.scroll_to_cursor = false;
                         Some(tab.cursor_index)
@@ -474,7 +485,7 @@ pub fn render_pane(
                     let mut pending_context_row: Option<usize> = None;
 
                     table
-                        .header(24.0, |mut header| {
+                        .header(header_height, |mut header| {
                             header.col(|ui| {
                                 if sort_header_button(ui, "Name", SortColumn::Name, sort_order) {
                                     actions.push(PaneViewAction::FocusPane(side));
@@ -506,11 +517,17 @@ pub fn render_pane(
                             });
                         })
                         .body(|body| {
-                            body.rows(row_height, row_count, |mut row| {
+                            body.rows(row_height, total_rows, |mut row| {
                                 let row_idx = row.index();
                                 let is_cursor = row_idx == cursor_index;
 
                                 let Some(entry) = tab.visible_entry(row_idx) else {
+                                    row.col(|_| {});
+                                    row.col(|_| {});
+                                    row.col(|_| {});
+                                    if row.response().clicked() {
+                                        actions.push(PaneViewAction::FocusPane(side));
+                                    }
                                     return;
                                 };
                                 let is_selected = tab.selected_paths.contains(&entry.path);

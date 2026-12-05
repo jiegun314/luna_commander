@@ -5,6 +5,7 @@ pub mod platform;
 pub mod preview;
 pub mod rename;
 pub mod search;
+pub mod updater;
 pub mod watcher;
 pub mod worker;
 
@@ -13,6 +14,7 @@ use crate::io::ops::{TransferSummary, TrashSummary};
 use crate::io::preview::PreviewContent;
 use crate::io::rename::{BatchRenameSummary, RenamePlan};
 use crate::io::search::{SearchResultItem, SearchSummary};
+use crate::io::updater::ReleaseInfo;
 use crate::state::persist::PersistedAppState;
 use crate::state::PaneSide;
 use std::collections::HashSet;
@@ -80,6 +82,19 @@ pub enum IoCommand {
     },
     OpenFile {
         path: PathBuf,
+    },
+    OpenUrl {
+        url: String,
+    },
+    CheckForUpdates {
+        mirror_prefix: Option<String>,
+    },
+    DownloadUpdate {
+        url: String,
+        file_name: String,
+        dest_dir: PathBuf,
+        mirror_prefix: Option<String>,
+        cancel_flag: Arc<AtomicBool>,
     },
     CreateDir {
         pane: PaneSide,
@@ -258,5 +273,15 @@ pub enum IoEvent {
     },
     ActionError {
         message: String,
+    },
+    UpdateCheckFinished {
+        result: Result<Option<ReleaseInfo>, String>,
+    },
+    UpdateDownloadProgress {
+        downloaded: u64,
+        total: Option<u64>,
+    },
+    UpdateDownloadFinished {
+        result: Result<PathBuf, String>,
     },
 }

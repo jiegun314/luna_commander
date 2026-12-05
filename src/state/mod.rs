@@ -7,6 +7,7 @@ pub mod tasks;
 
 use crate::io::platform::{build_sidebar_sections, SidebarSections};
 use crate::io::rename::{RenameOptions, RenamePlan, RenameTarget};
+use crate::io::updater::ReleaseInfo;
 use crate::io::FileConflict;
 use pane::PaneState;
 use persist::{build_pane_from_persisted, ColumnWidths, PersistedAppState, Preferences};
@@ -14,6 +15,8 @@ use preview::PreviewState;
 use search::SearchState;
 use std::collections::{HashSet, VecDeque};
 use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
 use tasks::TaskRegistry;
 
 /// Which pane currently holds keyboard focus.
@@ -108,6 +111,24 @@ impl Default for SidebarState {
     }
 }
 
+/// Current state of the GitHub Releases online updater.
+#[derive(Debug, Clone, Default)]
+pub enum UpdateStatus {
+    #[default]
+    Idle,
+    Checking,
+    UpToDate {
+        checked_version: String,
+    },
+    Available(ReleaseInfo),
+    Downloading {
+        downloaded: u64,
+        total: Option<u64>,
+    },
+    Downloaded(PathBuf),
+    Error(String),
+}
+
 /// Root application state shared across UI rendering and event handling.
 pub struct AppState {
     pub left_pane: PaneState,
@@ -124,6 +145,9 @@ pub struct AppState {
     pub last_window_size: Option<(i32, i32)>,
     pub preferences: Preferences,
     pub status_message: Option<String>,
+    pub update_status: UpdateStatus,
+    pub update_mirror_input: String,
+    pub update_cancel: Option<Arc<AtomicBool>>,
     next_tab_id: u64,
 }
 
@@ -145,6 +169,9 @@ impl AppState {
             last_window_size: None,
             preferences: Preferences::default(),
             status_message: None,
+            update_status: UpdateStatus::Idle,
+            update_mirror_input: String::new(),
+            update_cancel: None,
             next_tab_id: 3,
         }
     }
@@ -169,6 +196,9 @@ impl AppState {
             last_window_size: None,
             preferences: persisted.preferences.clamped(),
             status_message: warning,
+            update_status: UpdateStatus::Idle,
+            update_mirror_input: String::new(),
+            update_cancel: None,
             next_tab_id,
         }
     }

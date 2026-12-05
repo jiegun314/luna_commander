@@ -3,7 +3,7 @@ use crate::state::actions::AppAction;
 use crate::state::persist::ThemeMode;
 use crate::state::AppState;
 use crate::ui::icons::{add_square_icon_button, icon_colored_label_job, icon_label_job};
-use crate::ui::theme::palette;
+use crate::ui::theme::palette_with_accent;
 use egui::Align;
 use lucide_icons::Icon;
 use std::path::{Path, PathBuf};
@@ -19,7 +19,10 @@ pub enum SidebarAction {
 /// Renders the collapsible left navigation sidebar ("导航").
 pub fn render_sidebar(ui: &mut egui::Ui, state: &mut AppState) -> Vec<SidebarAction> {
     let mut actions = Vec::new();
-    let pal = palette(state.preferences.theme_mode);
+    let pal = palette_with_accent(
+        state.preferences.theme_mode,
+        state.preferences.accent_color,
+    );
     let active_tab = state.active_pane().active_tab();
     let active_path: Option<PathBuf> = if active_tab.archive_location.is_none() {
         Some(active_tab.current_path.clone())
@@ -53,19 +56,60 @@ pub fn render_sidebar(ui: &mut egui::Ui, state: &mut AppState) -> Vec<SidebarAct
         .min_size(150.0)
         .max_size(300.0)
         .show(ui, |ui| {
-            // Header: "导航" + collapse button "<"
-            ui.horizontal(|ui| {
-                ui.strong("导航");
-                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                    if add_square_icon_button(ui, Icon::ChevronLeft, false, true)
-                        .on_hover_text("折叠导航栏")
-                        .clicked()
-                    {
-                        actions.push(SidebarAction::ToggleSidebar);
-                    }
-                });
-            });
-            ui.separator();
+            // Header: icon + "导航" + collapse button "<" (vertically centered between top edge and divider)
+            ui.add_space(2.0);
+            let (header_rect, _) =
+                ui.allocate_exact_size(egui::vec2(ui.available_width(), 28.0), egui::Sense::hover());
+            if ui.is_rect_visible(header_rect) {
+                let cy = header_rect.center().y;
+                let compass_galley = ui.painter().layout_no_wrap(
+                    Icon::Compass.unicode().to_string(),
+                    egui::FontId::new(16.5, crate::ui::icons::lucide_family()),
+                    pal.text_primary,
+                );
+                let title_galley = ui.painter().layout_no_wrap(
+                    "导航".to_string(),
+                    egui::FontId::new(14.5, egui::FontFamily::Proportional),
+                    pal.text_primary,
+                );
+                let icon_x = header_rect.left() + 2.0;
+                let icon_y = cy - compass_galley.size().y * 0.5 + 1.0;
+                ui.painter().galley(
+                    egui::pos2(icon_x, icon_y),
+                    compass_galley.clone(),
+                    pal.text_primary,
+                );
+                let text_x = icon_x + compass_galley.size().x + 6.0;
+                let text_y = cy - title_galley.size().y * 0.5 + 1.0;
+                ui.painter()
+                    .galley(egui::pos2(text_x, text_y), title_galley, pal.text_primary);
+
+                let btn_rect = egui::Rect::from_center_size(
+                    egui::pos2(header_rect.right() - 13.0, cy),
+                    egui::vec2(26.0, 26.0),
+                );
+                let clicked = ui
+                    .scope_builder(egui::UiBuilder::new().max_rect(btn_rect), |ui| {
+                        add_square_icon_button(ui, Icon::ChevronLeft, false, true)
+                            .on_hover_text("折叠导航栏")
+                            .clicked()
+                    })
+                    .inner;
+                if clicked {
+                    actions.push(SidebarAction::ToggleSidebar);
+                }
+            }
+            ui.add_space(2.0);
+            let (sep_rect, _) =
+                ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), egui::Sense::hover());
+            if ui.is_rect_visible(sep_rect) {
+                ui.painter().hline(
+                    sep_rect.x_range(),
+                    sep_rect.center().y,
+                    egui::Stroke::new(1.0, pal.toolbar_divider),
+                );
+            }
+            ui.add_space(2.0);
 
             let footer_height = 96.0;
             let scroll_height = (ui.available_height() - footer_height).max(80.0);

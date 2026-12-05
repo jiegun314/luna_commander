@@ -1,5 +1,7 @@
 use crate::state::pane::{SortColumn, TabState};
-use crate::state::persist::{MAX_FILE_LIST_FONT_SIZE, MIN_FILE_LIST_FONT_SIZE};
+use crate::state::persist::{
+    AccentColor, MAX_FILE_LIST_FONT_SIZE, MIN_FILE_LIST_FONT_SIZE,
+};
 use crate::state::AppState;
 
 /// Unified user-facing actions shared across the Main Menu Bar, Icon Toolbar,
@@ -28,6 +30,7 @@ pub enum AppAction {
     OpenFilter,
     ToggleHidden,
     ToggleTheme,
+    SetAccentColor(AccentColor),
     ToggleSidebar,
     IncreaseFileListFontSize,
     DecreaseFileListFontSize,
@@ -37,6 +40,7 @@ pub enum AppAction {
     ResetColumnWidths,
     CopySelectedPathsToClipboard,
     OpenShortcutsHelp,
+    CheckForUpdates,
     OpenAbout,
 }
 
@@ -104,12 +108,14 @@ pub fn can_execute_for_tab(
         | AppAction::OpenFilter
         | AppAction::ToggleHidden
         | AppAction::ToggleTheme
+        | AppAction::SetAccentColor(_)
         | AppAction::ToggleSidebar
         | AppAction::SortBy(_)
         | AppAction::ToggleConfirmTrash
         | AppAction::SaveWorkspaceNow
         | AppAction::ResetColumnWidths
         | AppAction::OpenShortcutsHelp
+        | AppAction::CheckForUpdates
         | AppAction::OpenAbout
         | AppAction::IncreaseFileListFontSize
         | AppAction::DecreaseFileListFontSize => true,
@@ -134,6 +140,7 @@ mod tests {
     use crate::io::archive::ArchiveLocation;
     use crate::io::DirEntryInfo;
     use crate::state::{ActiveModal, PaneSide};
+    use std::path::PathBuf;
     use tempfile::TempDir;
 
     fn make_entry(dir: &std::path::Path, name: &str, is_dir: bool) -> DirEntryInfo {
@@ -310,5 +317,40 @@ mod tests {
             AppAction::CopySelectedPathsToClipboard,
             false
         ));
+    }
+
+    #[test]
+    fn root_dir_disables_go_parent_and_parent_entry_blocks_write_actions() {
+        let dir_r = TempDir::new().expect("right");
+        let root_path = PathBuf::from("/");
+        let mut state = AppState::new(root_path.clone(), dir_r.path().to_path_buf());
+        state.left_pane.active_tab_mut().apply_loaded_entries(
+            root_path,
+            Ok(vec![DirEntryInfo {
+                name: "..".to_string(),
+                path: PathBuf::from("/"),
+                is_dir: true,
+                is_symlink: false,
+                is_hidden: false,
+                size: None,
+                modified: None,
+                metadata_error: None,
+            }]),
+        );
+
+        assert!(!can_execute_action(&state, AppAction::GoParent, false));
+        for write_act in [
+            AppAction::CopyOrExtract,
+            AppAction::Move,
+            AppAction::Rename,
+            AppAction::MultiRename,
+            AppAction::TrashDelete,
+            AppAction::OpenExternal,
+        ] {
+            assert!(
+                !can_execute_action(&state, write_act, false),
+                "expected {write_act:?} disabled on '..'"
+            );
+        }
     }
 }

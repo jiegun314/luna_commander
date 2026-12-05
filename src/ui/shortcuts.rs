@@ -172,3 +172,46 @@ pub fn collect_shortcuts(
 
     actions
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn key_press_input(key: Key) -> egui::RawInput {
+        egui::RawInput {
+            events: vec![egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            }],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn collect_shortcuts_blocks_pane_keys_when_modal_open_or_search_focused() {
+        let ctx = egui::Context::default();
+        for key in [Key::Tab, Key::Space, Key::Backspace, Key::F5, Key::F6, Key::F8] {
+            let mut out = ctx.run_ui(key_press_input(key), |ui| {
+                let modal_actions = collect_shortcuts(ui.ctx(), true, false, false);
+                assert!(modal_actions.is_empty(), "modal should block {key:?}");
+
+                let search_actions = collect_shortcuts(ui.ctx(), false, true, true);
+                assert!(
+                    search_actions.is_empty(),
+                    "focused search results should block {key:?}"
+                );
+            });
+            out.textures_delta.clear();
+        }
+
+        // Without modal or search focus, Tab switches panes normally
+        let mut out = ctx.run_ui(key_press_input(Key::Tab), |ui| {
+            let actions = collect_shortcuts(ui.ctx(), false, false, false);
+            assert_eq!(actions, vec![ShortcutAction::SwitchPane]);
+        });
+        out.textures_delta.clear();
+    }
+}
