@@ -1,0 +1,113 @@
+# Luna Commander
+
+A fast, keyboard-first, **Total Commander–inspired dual-pane cross-platform file manager** built in pure **Rust** with **`egui` / `eframe`**.
+
+---
+
+## Key Features
+
+- **Dual-Pane & Multi-Tab Browsing**: Symmetric Left/Right panes with independent tabs (`Cmd/Ctrl+T`, `Cmd/Ctrl+W`), history navigation, clickable breadcrumbs, collapsible left navigation sidebar, and one-click pane swap.
+- **Virtualized High-Performance File Table**: Powered by `egui_extras::TableBuilder` with virtualized row rendering, adjustable file list font size (`11px–24px`), dynamic column auto-fit, multi-column sorting (`Name`, `Size`, `Modified`), and instant quick filtering (`Cmd/Ctrl+G` or `/`).
+- **Keyboard & Mouse Selection**:
+  - `Tab` to switch active pane, `Enter` to open directory/archive/file, `Backspace` for parent directory.
+  - `Space` / `Insert` to toggle selection and advance, `Cmd/Ctrl + Click` for multi-select toggle, `Shift + Click` for range selection, and `Cmd/Ctrl + A` to select all visible entries.
+  - Right-click context menu synchronized with top menu bar, icon toolbar, and bottom function key bar.
+- **Non-Blocking Background File Operations**:
+  - `F5` Copy / Extract, `F6` Move (with automatic cross-device copy-verify-remove fallback), `F7` Create Directory, `F2` Rename, `Cmd/Ctrl+M` Regex Multi-Rename with live preview, and `F8` / `Delete` safe OS Trash deletion.
+  - Cooperative task cancellation and interactive file conflict resolution (`Overwrite`, `Skip`, `Rename`, `OverwriteAll`, `SkipAll`).
+- **Preview Panel vs. External View**:
+  - **Preview (`F3` / `Ctrl+Q`)**: Toggleable right-docked preview panel with bounded virtualized text preview (line numbers, truncation guard) and background-decoded image preview (`PNG`, `JPEG`, `GIF`, `WebP`, `BMP`, `ICO`) featuring pointer-anchored scroll zoom (`0.05x–16.0x`), `1:1` pixel toggle, and drag-to-pan.
+  - **View (`F4`)**: Open files directly with the operating system's default application.
+- **Archive Browsing & Recursive Search**:
+  - Read-only browsing and extraction for `.zip` and `.tar.gz` archives (with Zip-Slip traversal protection).
+  - Background recursive search (`Cmd/Ctrl+F`) with wildcard/regex matching and jump-to-result.
+- **Live Filesystem Watch, Themes & Typography**:
+  - Debounced filesystem watcher (`notify`) for automatic directory refresh.
+  - Light and Dark themes with persistent workspace preferences (`serde_json`, atomic writes).
+  - Bundled `SarasaUiSC-Regular` & `SarasaGothicSC-Regular` CJK fonts plus `lucide-icons` vector iconography.
+
+---
+
+## Keyboard Shortcuts
+
+| Shortcut | Action |
+| --- | --- |
+| `Tab` | Switch active pane (Left / Right) |
+| `Up` / `Down` / `PageUp` / `PageDown` / `Home` / `End` | Move cursor |
+| `Space` / `Insert` | Toggle selection and advance |
+| `Cmd/Ctrl + Click` | Toggle item selection |
+| `Shift + Click` | Select contiguous range |
+| `Cmd/Ctrl + A` | Select all visible items |
+| `Enter` | Enter directory / archive, or open file |
+| `Backspace` | Navigate to parent directory |
+| `F2` | Rename item |
+| `F3` / `Ctrl + Q` | Toggle right-side Preview panel |
+| `F4` | View file with system default application |
+| `F5` | Copy / Extract to opposite pane |
+| `F6` | Move to opposite pane |
+| `F7` | Create new folder |
+| `F8` / `Delete` | Move selected items to OS Trash |
+| `Cmd/Ctrl + M` | Regex Multi-Rename tool |
+| `Cmd/Ctrl + F` | Recursive search panel |
+| `Cmd/Ctrl + G` | Quick filter bar |
+| `Cmd/Ctrl + T` / `Cmd/Ctrl + W` | New tab / Close tab |
+| `Cmd/Ctrl + R` | Refresh active pane |
+| `Esc` | Close active modal / clear focus |
+
+---
+
+## Tech Stack
+
+- **Language & Build**: Pure Rust (`edition = "2024"`) · Cargo
+- **UI & Rendering**: `egui 0.36` · `eframe 0.36` · `egui_extras 0.36`
+- **Icons & Fonts**: `lucide-icons 1.87` · Embedded `SarasaUiSC-Regular` & `SarasaGothicSC-Regular`
+- **Concurrency**: `crossbeam-channel 0.5` (strictly decoupled UI & background I/O workers)
+- **Filesystem & OS**: `notify 8` · `trash 5` · `directories 6`
+- **Image, Text & Archives**: `image 0.25` · `regex 1.13` · `zip 9.9` · `flate2 1.1` · `tar 0.4`
+- **Persistence**: `serde 1.0` · `serde_json 1.0`
+
+---
+
+## Project Structure
+
+```text
+.
+├── assets/                     # App icon and embedded Sarasa SC fonts
+├── packaging/macos/            # macOS Info.plist bundle metadata
+├── scripts/                    # macOS .app packaging script (AppIcon.icns + codesign)
+└── src/
+    ├── main.rs                 # Native window entry point
+    ├── app.rs                  # Top-level eframe::App coordinator & event loop
+    ├── state/                  # Pure application, pane, tab, preview, search & persistence state
+    ├── io/                     # Background I/O worker, dir, ops, archive, preview, search, watcher
+    └── ui/                     # Menu bar, toolbar, sidebar, pane table, preview panel, dialogs & theme
+```
+
+---
+
+## Build & Run
+
+### Prerequisites
+
+- Rust toolchain (`1.85+` / `2024` edition; developed and tested with `rustc 1.100.1`)
+
+### Development
+
+```bash
+cargo check
+cargo test
+cargo clippy --all-targets
+cargo run --release
+```
+
+### Packaging (macOS `.app`)
+
+```bash
+bash scripts/package_macos_app.sh
+```
+
+This builds the release binary, generates `AppIcon.icns` from `assets/Luna_Commander_Icon.jpeg` using `sips` and `iconutil`, assembles `dist/macos/Luna Commander.app`, and ad-hoc signs the bundle.
+
+### Releases
+
+Prebuilt **macOS (`.app`)** and **Windows (`x86_64`)** archives are built automatically via GitHub Actions (`.github/workflows/release.yml`) on tagged releases (`v*`).
