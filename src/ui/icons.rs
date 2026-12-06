@@ -12,40 +12,6 @@ use lucide_icons::Icon;
 pub const SQUARE_ICON_BUTTON_SIZE: f32 = 26.0;
 pub const COMPACT_ICON_BUTTON_SIZE: f32 = 24.0;
 
-fn build_ghost_job(
-    icon: Icon,
-    icon_size: f32,
-    icon_color: Color32,
-    label: &str,
-    text_size: f32,
-    text_color: Color32,
-) -> LayoutJob {
-    let mut job = LayoutJob::default();
-    job.append(
-        &icon.unicode().to_string(),
-        0.0,
-        TextFormat {
-            font_id: FontId::new(icon_size, lucide_family()),
-            color: icon_color,
-            valign: egui::Align::Center,
-            ..Default::default()
-        },
-    );
-    if !label.is_empty() {
-        job.append(
-            label,
-            5.0,
-            TextFormat {
-                font_id: FontId::new(text_size, FontFamily::Proportional),
-                color: text_color,
-                valign: egui::Align::Center,
-                ..Default::default()
-            },
-        );
-    }
-    job
-}
-
 #[allow(clippy::too_many_arguments)]
 fn ghost_button_impl(
     ui: &mut egui::Ui,
@@ -61,16 +27,32 @@ fn ghost_button_impl(
     hover_fg: Option<Color32>,
 ) -> egui::Response {
     let text_size = 13.5;
-    let measure_job = build_ghost_job(
-        icon,
-        icon_size,
-        Color32::WHITE,
-        label,
-        text_size,
+    let icon_font = FontId::new(icon_size, lucide_family());
+    let text_font = FontId::new(text_size, FontFamily::Proportional);
+    let gap = if label.is_empty() { 0.0 } else { 5.0 };
+
+    let measure_icon = ui.painter().layout_no_wrap(
+        icon.unicode().to_string(),
+        icon_font.clone(),
         Color32::WHITE,
     );
-    let measure_galley = ui.painter().layout_job(measure_job);
-    let desired = (measure_galley.size() + padding * 2.0).max(min_size);
+    let measure_text = if label.is_empty() {
+        None
+    } else {
+        Some(ui.painter().layout_no_wrap(
+            label.to_string(),
+            text_font.clone(),
+            Color32::WHITE,
+        ))
+    };
+    let content_w = measure_icon.size().x
+        + gap
+        + measure_text.as_ref().map_or(0.0, |g| g.size().x);
+    let content_h = measure_icon
+        .size()
+        .y
+        .max(measure_text.as_ref().map_or(0.0, |g| g.size().y));
+    let desired = (egui::vec2(content_w, content_h) + padding * 2.0).max(min_size);
 
     let sense = if enabled {
         egui::Sense::click()
@@ -141,10 +123,39 @@ fn ghost_button_impl(
             );
         }
 
-        let job = build_ghost_job(icon, icon_size, icon_fg, label, text_size, text_fg);
-        let galley = ui.painter().layout_job(job);
-        let pos = rect.center() - galley.size() * 0.5;
-        ui.painter().galley(pos, galley, text_fg);
+        let icon_galley = ui
+            .painter()
+            .layout_no_wrap(icon.unicode().to_string(), icon_font, icon_fg);
+        let text_galley = if label.is_empty() {
+            None
+        } else {
+            Some(
+                ui.painter()
+                    .layout_no_wrap(label.to_string(), text_font, text_fg),
+            )
+        };
+        let total_w = icon_galley.size().x
+            + gap
+            + text_galley.as_ref().map_or(0.0, |g| g.size().x);
+        let start_x = rect.center().x - total_w * 0.5;
+        let icon_center_y = if icon_galley.mesh_bounds.is_positive() {
+            icon_galley.mesh_bounds.center().y
+        } else {
+            icon_galley.size().y * 0.5
+        };
+        let icon_pos = egui::pos2(start_x, rect.center().y - icon_center_y);
+        let icon_w = icon_galley.size().x;
+        ui.painter().galley(icon_pos, icon_galley, icon_fg);
+
+        if let Some(tg) = text_galley {
+            let text_center_y = if tg.mesh_bounds.is_positive() {
+                tg.mesh_bounds.center().y
+            } else {
+                tg.size().y * 0.5
+            };
+            let text_pos = egui::pos2(start_x + icon_w + gap, rect.center().y - text_center_y);
+            ui.painter().galley(text_pos, tg, text_fg);
+        }
     }
 
     response
@@ -404,6 +415,7 @@ pub fn menu_icon_for_action(
         AppAction::InvertSelection => Icon::ArrowUpDown,
         AppAction::OpenFilter => Icon::ListFilter,
         AppAction::SortBy(SortColumn::Name) => Icon::ArrowDownAz,
+        AppAction::SortBy(SortColumn::Extension) => Icon::Tag,
         AppAction::SortBy(SortColumn::Size) => Icon::HardDrive,
         AppAction::SortBy(SortColumn::Modified) => Icon::Clock,
         AppAction::ToggleConfirmTrash => Icon::ShieldCheck,
@@ -542,6 +554,7 @@ mod tests {
             AppAction::ToggleSidebar,
             AppAction::ToggleTheme,
             AppAction::SortBy(SortColumn::Name),
+            AppAction::SortBy(SortColumn::Extension),
             AppAction::SortBy(SortColumn::Size),
             AppAction::SortBy(SortColumn::Modified),
             AppAction::ToggleConfirmTrash,

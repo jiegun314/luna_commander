@@ -28,20 +28,36 @@ pub fn render_search_panel(
     let mut actions = Vec::new();
     let ctx = ui.ctx().clone();
 
+    let panel_frame = egui::Frame::side_top_panel(ui.style()).inner_margin(egui::Margin {
+        left: 14,
+        right: 14,
+        top: 10,
+        bottom: 8,
+    });
+
     egui::Panel::bottom("luna_search_panel")
+        .frame(panel_frame)
         .resizable(true)
-        .default_size(230.0)
-        .min_size(140.0)
+        .default_size(240.0)
+        .min_size(150.0)
         .show(ui, |ui| {
             let visuals = ui.visuals().clone();
+            {
+                let ui_style = ui.style_mut();
+                ui_style.spacing.item_spacing = egui::vec2(8.0, 6.0);
+                ui_style.spacing.button_padding = egui::vec2(12.0, 4.0);
+                ui_style.visuals.widgets.inactive.expansion = 0.0;
+                ui_style.visuals.widgets.hovered.expansion = 0.0;
+                ui_style.visuals.widgets.active.expansion = 0.0;
+            }
             // Row 1: Root directory & quick root selectors
-            crate::ui::centered_row(ui, 28.0, |ui| {
-                ui.strong("Search");
-                ui.label("Root:");
+            crate::ui::centered_row(ui, 30.0, |ui| {
+                ui.strong("查找");
+                ui.label("目录:");
                 let root_resp = ui.add(
                     crate::ui::centered_singleline(&mut search.root_dir_input)
                         .desired_width(280.0)
-                        .hint_text("Directory to search..."),
+                        .hint_text("输入要查找的目录路径..."),
                 );
                 if root_resp.gained_focus() {
                     search.results_focused = false;
@@ -53,14 +69,14 @@ pub fn render_search_panel(
                 }
 
                 if ui
-                    .small_button("Active Pane")
+                    .add(search_panel_button("当前面板"))
                     .on_hover_text(active_dir.to_string_lossy().as_ref())
                     .clicked()
                 {
                     actions.push(SearchPanelAction::UseActivePaneRoot);
                 }
                 if ui
-                    .small_button("Opposite Pane")
+                    .add(search_panel_button("对侧面板"))
                     .on_hover_text(opposite_dir.to_string_lossy().as_ref())
                     .clicked()
                 {
@@ -68,22 +84,24 @@ pub fn render_search_panel(
                 }
 
                 ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                    if ui.small_button("Close (Esc)").clicked() {
+                    if ui.add(search_panel_button("关闭 (Esc)")).clicked() {
                         actions.push(SearchPanelAction::ClosePanel);
                     }
-                    if ui.small_button("Clear").clicked() {
+                    if ui.add(search_panel_button("清空")).clicked() {
                         actions.push(SearchPanelAction::ClearResults);
                     }
                 });
             });
 
+            ui.add_space(4.0);
+
             // Row 2: Query input, options, Search/Stop button, and live status
-            crate::ui::centered_row(ui, 28.0, |ui| {
-                ui.label("Query:");
+            crate::ui::centered_row(ui, 30.0, |ui| {
+                ui.label("名称:");
                 let query_resp = ui.add(
                     crate::ui::centered_singleline(&mut search.query)
                         .desired_width(240.0)
-                        .hint_text("Name or wildcard (*, ?)"),
+                        .hint_text("文件名或通配符 (*, ?)"),
                 );
 
                 if search.focus_query_requested {
@@ -105,40 +123,40 @@ pub fn render_search_panel(
                 }
 
                 ui.toggle_value(&mut search.case_sensitive, "Aa")
-                    .on_hover_text("Case sensitive");
+                    .on_hover_text("区分大小写");
                 ui.toggle_value(&mut search.include_hidden, ".*")
-                    .on_hover_text("Include hidden files");
+                    .on_hover_text("包含隐藏文件");
 
                 if search.is_running {
-                    if ui.button("Stop").clicked() {
+                    if ui.add(search_panel_button("停止")).clicked() {
                         actions.push(SearchPanelAction::StopSearch);
                     }
-                } else if ui.button("Search").clicked() {
+                } else if ui.add(search_panel_button("查找")).clicked() {
                     actions.push(SearchPanelAction::StartSearch);
                 }
 
                 let status_label = if search.is_running {
                     format!(
-                        "Scanning... ({} scanned, {} matched)",
+                        "正在扫描...（已扫描 {} 项，匹配 {} 项）",
                         search.scanned_count,
                         search.results.len()
                     )
                 } else if search.hit_limit {
                     format!(
-                        "Limit reached ({}) — {} scanned, {} matched",
+                        "已达上限（{}）— 已扫描 {} 项，匹配 {} 项",
                         search.max_results,
                         search.scanned_count,
                         search.results.len()
                     )
                 } else if search.cancelled {
                     format!(
-                        "Stopped — {} scanned, {} matched",
+                        "已停止 — 已扫描 {} 项，匹配 {} 项",
                         search.scanned_count,
                         search.results.len()
                     )
                 } else {
                     format!(
-                        "{} scanned, {} matched",
+                        "已扫描 {} 项，匹配 {} 项",
                         search.scanned_count,
                         search.results.len()
                     )
@@ -163,11 +181,10 @@ pub fn render_search_panel(
                 .resizable(true)
                 .sense(Sense::click())
                 .cell_layout(egui::Layout::left_to_right(Align::Center))
-                .column(Column::initial(180.0).at_least(100.0))
-                .column(Column::initial(55.0).at_least(45.0))
-                .column(Column::initial(80.0).at_least(60.0))
-                .column(Column::initial(125.0).at_least(90.0))
-                .column(Column::remainder().at_least(140.0))
+                .column(Column::remainder().at_least(180.0))
+                .column(Column::initial(56.0).at_least(48.0))
+                .column(Column::initial(84.0).at_least(60.0))
+                .column(Column::initial(145.0).at_least(110.0))
                 .min_scrolled_height(0.0);
 
             if let Some(row_idx) = scroll_to
@@ -182,21 +199,18 @@ pub fn render_search_panel(
             table
                 .header(20.0, |mut header| {
                     header.col(|ui| {
-                        ui.strong("Name");
+                        ui.strong("名称");
                     });
                     header.col(|ui| {
-                        ui.strong("Type");
+                        ui.strong("类型");
                     });
                     header.col(|ui| {
                         ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                            ui.strong("Size");
+                            ui.strong("大小");
                         });
                     });
                     header.col(|ui| {
-                        ui.strong("Modified");
-                    });
-                    header.col(|ui| {
-                        ui.strong("Path");
+                        ui.strong("修改时间");
                     });
                 })
                 .body(|body| {
@@ -208,7 +222,7 @@ pub fn render_search_panel(
                         let Some(item) = search.results.get(row_idx) else {
                             return;
                         };
-                        let type_label = if item.is_dir { "<DIR>" } else { "File" };
+                        let type_label = if item.is_dir { "<目录>" } else { "文件" };
                         let size_label = item
                             .size
                             .map(format_bytes)
@@ -226,8 +240,10 @@ pub fn render_search_panel(
                             ui.add(
                                 egui::Label::new(RichText::new(&item.name).color(color))
                                     .truncate()
+                                    .show_tooltip_when_elided(false)
                                     .selectable(false),
-                            );
+                            )
+                            .on_hover_text(item.path.to_string_lossy().as_ref());
                         });
                         row.col(|ui| {
                             ui.add(
@@ -250,15 +266,6 @@ pub fn render_search_panel(
                                 egui::Label::new(RichText::new(&mod_label).color(color))
                                     .truncate()
                                     .selectable(false),
-                            );
-                        });
-                        row.col(|ui| {
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(&item.relative_path).color(color),
-                                )
-                                .truncate()
-                                .selectable(false),
                             );
                         });
 
@@ -289,4 +296,10 @@ pub fn parse_search_root(input: &str, fallback: &std::path::Path) -> PathBuf {
     } else {
         PathBuf::from(trimmed)
     }
+}
+
+fn search_panel_button(label: &str) -> egui::Button<'_> {
+    egui::Button::new(label)
+        .corner_radius(egui::CornerRadius::same(6))
+        .min_size(egui::vec2(68.0, 24.0))
 }

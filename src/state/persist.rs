@@ -1,4 +1,4 @@
-use crate::state::pane::{PaneState, SortColumn, SortOrder, TabState};
+use crate::state::pane::{PaneState, SortColumn, SortOrder, TabLockMode, TabState};
 use crate::state::{AppState, PaneSide};
 use serde::{Deserialize, Serialize};
 use std::fs::OpenOptions;
@@ -39,6 +39,7 @@ impl From<PersistedPaneSide> for PaneSide {
 pub enum PersistedSortColumn {
     #[default]
     Name,
+    Extension,
     Size,
     Modified,
 }
@@ -47,6 +48,7 @@ impl From<SortColumn> for PersistedSortColumn {
     fn from(col: SortColumn) -> Self {
         match col {
             SortColumn::Name => Self::Name,
+            SortColumn::Extension => Self::Extension,
             SortColumn::Size => Self::Size,
             SortColumn::Modified => Self::Modified,
         }
@@ -57,8 +59,37 @@ impl From<PersistedSortColumn> for SortColumn {
     fn from(col: PersistedSortColumn) -> Self {
         match col {
             PersistedSortColumn::Name => Self::Name,
+            PersistedSortColumn::Extension => Self::Extension,
             PersistedSortColumn::Size => Self::Size,
             PersistedSortColumn::Modified => Self::Modified,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum PersistedTabLockMode {
+    #[default]
+    Unlocked,
+    Locked,
+    LockedAllowChange,
+}
+
+impl From<TabLockMode> for PersistedTabLockMode {
+    fn from(mode: TabLockMode) -> Self {
+        match mode {
+            TabLockMode::Unlocked => Self::Unlocked,
+            TabLockMode::Locked => Self::Locked,
+            TabLockMode::LockedAllowChange => Self::LockedAllowChange,
+        }
+    }
+}
+
+impl From<PersistedTabLockMode> for TabLockMode {
+    fn from(mode: PersistedTabLockMode) -> Self {
+        match mode {
+            PersistedTabLockMode::Unlocked => Self::Unlocked,
+            PersistedTabLockMode::Locked => Self::Locked,
+            PersistedTabLockMode::LockedAllowChange => Self::LockedAllowChange,
         }
     }
 }
@@ -71,6 +102,8 @@ pub struct PersistedTab {
     pub sort_ascending: bool,
     pub filter_text: String,
     pub show_hidden: bool,
+    pub lock_mode: PersistedTabLockMode,
+    pub locked_root: Option<PathBuf>,
 }
 
 impl Default for PersistedTab {
@@ -81,6 +114,8 @@ impl Default for PersistedTab {
             sort_ascending: true,
             filter_text: String::new(),
             show_hidden: false,
+            lock_mode: PersistedTabLockMode::Unlocked,
+            locked_root: None,
         }
     }
 }
@@ -294,6 +329,10 @@ fn sanitize_pane(pane: &mut PersistedPane, fallback_dir: &Path) {
     } else {
         for tab in &mut pane.tabs {
             tab.path = resolve_valid_dir(&tab.path, fallback_dir);
+            tab.locked_root = tab
+                .locked_root
+                .take()
+                .map(|r| resolve_valid_dir(&r, fallback_dir));
         }
     }
     if pane.active_tab >= pane.tabs.len() {
@@ -361,6 +400,8 @@ fn snapshot_pane(pane: &PaneState) -> PersistedPane {
                 sort_ascending: t.sort_order.ascending,
                 filter_text: t.filter_text.clone(),
                 show_hidden: t.show_hidden,
+                lock_mode: t.lock_mode.into(),
+                locked_root: t.locked_root.clone(),
             })
             .collect(),
         active_tab: pane.active_tab,
@@ -380,6 +421,8 @@ pub fn build_pane_from_persisted(persisted: &PersistedPane, start_tab_id: &mut u
         };
         tab.filter_text = pt.filter_text.clone();
         tab.show_hidden = pt.show_hidden;
+        tab.lock_mode = pt.lock_mode.into();
+        tab.locked_root = pt.locked_root.clone();
         tabs.push(tab);
     }
     let active_tab = persisted.active_tab.min(tabs.len().saturating_sub(1));
@@ -449,6 +492,7 @@ mod tests {
                         sort_ascending: false,
                         filter_text: ".rs".to_string(),
                         show_hidden: true,
+                        ..Default::default()
                     },
                     PersistedTab {
                         path: right_dir.clone(),

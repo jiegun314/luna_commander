@@ -7,6 +7,7 @@ use crate::io::updater::CURRENT_VERSION;
 use crate::io::worker::IoWorker;
 use crate::io::{platform, IoCommand, IoEvent, TransferMode};
 use crate::state::actions::{can_execute_action, AppAction};
+use crate::state::pane::{TabLockMode, TabState};
 use crate::state::persist::{
     default_config_dir, load_state_from_dir, save_state_to_dir, snapshot_from_app_state,
     ColumnWidths, PersistenceDebouncer, ThemeMode, MAX_FILE_LIST_FONT_SIZE,
@@ -931,6 +932,16 @@ impl FileManagerApp {
     }
 
     fn close_tab(&mut self, side: PaneSide, index: usize) {
+        if self
+            .state
+            .pane(side)
+            .tabs
+            .get(index)
+            .is_some_and(|t| t.is_locked())
+        {
+            self.state.status_message = Some("标签页已锁定，请先右键解锁后再关闭。".to_string());
+            return;
+        }
         let (left_default, right_default) = platform::default_start_dirs();
         let fallback_dir = match side {
             PaneSide::Left => left_default,
@@ -1077,6 +1088,32 @@ impl FileManagerApp {
                     self.mark_state_dirty();
                 }
             }
+            PaneViewAction::SetTabLock(side, idx, mode) => {
+                if let Some(tab) = self.state.pane_mut(side).tabs.get_mut(idx) {
+                    tab.set_lock_mode(mode);
+                    self.mark_state_dirty();
+                }
+            }
+            PaneViewAction::ReturnToLockedDir(side, idx) => {
+                let target = {
+                    let pane = self.state.pane_mut(side);
+                    if idx < pane.tabs.len() {
+                        pane.active_tab = idx;
+                        pane.tabs[idx].locked_root.clone()
+                    } else {
+                        None
+                    }
+                };
+                if let Some(path) = target {
+                    let tab = self.state.pane_mut(side).active_tab_mut();
+                    tab.is_loading = true;
+                    tab.error = None;
+                    let tab_id = tab.id;
+                    self.worker
+                        .send(IoCommand::ReadDir { pane: side, tab_id, path });
+                    self.mark_state_dirty();
+                }
+            }
             PaneViewAction::ContextAppAction(side, app_action) => {
                 self.state.active_side = side;
                 self.dispatch_app_action(app_action, false, ctx);
@@ -1085,6 +1122,17 @@ impl FileManagerApp {
     }
 
     fn navigate_to(&mut self, side: PaneSide, path: PathBuf) {
+        if self.state.pane(side).active_tab().lock_mode == TabLockMode::Locked {
+            let tab_id = self.state.alloc_tab_id();
+            let mut new_tab = TabState::new(tab_id, path.clone());
+            new_tab.show_hidden = self.state.preferences.show_hidden_default;
+            let pane = self.state.pane_mut(side);
+            pane.tabs.push(new_tab);
+            pane.active_tab = pane.tabs.len() - 1;
+            self.worker.send(IoCommand::ReadDir { pane: side, tab_id, path });
+            self.mark_state_dirty();
+            return;
+        }
         let tab = self.state.pane_mut(side).active_tab_mut();
         tab.is_loading = true;
         tab.error = None;

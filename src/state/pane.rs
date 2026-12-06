@@ -59,8 +59,20 @@ pub fn split_breadcrumb_segments(path: &Path) -> Vec<BreadcrumbSegment> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SortColumn {
     Name,
+    Extension,
     Size,
     Modified,
+}
+
+/// Total Commander-style lock mode for a directory tab.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TabLockMode {
+    #[default]
+    Unlocked,
+    /// Locked to `locked_root`; cannot be closed, and directory navigation opens a new tab.
+    Locked,
+    /// Cannot be closed; directory changes are allowed while remembering `locked_root`.
+    LockedAllowChange,
 }
 
 /// Active sort configuration for a tab.
@@ -102,6 +114,8 @@ pub struct TabState {
     pub is_loading: bool,
     pub error: Option<String>,
     pub show_hidden: bool,
+    pub lock_mode: TabLockMode,
+    pub locked_root: Option<PathBuf>,
 }
 
 impl TabState {
@@ -130,6 +144,31 @@ impl TabState {
             is_loading: true,
             error: None,
             show_hidden: false,
+            lock_mode: TabLockMode::Unlocked,
+            locked_root: None,
+        }
+    }
+
+    /// Returns true if the tab is in any locked mode.
+    pub fn is_locked(&self) -> bool {
+        self.lock_mode != TabLockMode::Unlocked
+    }
+
+    /// Updates the lock mode for this tab, capturing `locked_root` as needed.
+    pub fn set_lock_mode(&mut self, mode: TabLockMode) {
+        self.lock_mode = mode;
+        match mode {
+            TabLockMode::Unlocked => {
+                self.locked_root = None;
+            }
+            TabLockMode::Locked => {
+                self.locked_root = Some(self.current_path.clone());
+            }
+            TabLockMode::LockedAllowChange => {
+                if self.locked_root.is_none() {
+                    self.locked_root = Some(self.current_path.clone());
+                }
+            }
         }
     }
 
@@ -562,6 +601,9 @@ impl PaneState {
     /// when a directory reload is needed.
     pub fn close_tab(&mut self, index: usize, fallback_dir: PathBuf) -> Option<(u64, PathBuf)> {
         if index >= self.tabs.len() {
+            return None;
+        }
+        if self.tabs[index].is_locked() {
             return None;
         }
         if self.tabs.len() <= 1 {
@@ -1002,5 +1044,35 @@ mod tests {
         tab.click_select_row(0, false, true);
         assert_eq!(tab.selected_paths.len(), 1);
         assert!(tab.selected_paths.contains(&PathBuf::from("/tmp/a.txt")));
+    }
+
+    #[test]
+    fn tab_lock_modes_prevent_close_and_track_locked_root() {
+        let mut pane = PaneState::new(1, PathBuf::from("/tmp/root"));
+        pane.open_new_tab(2);
+        assert_eq!(pane.tabs.len(), 2);
+
+        // Lock tab 0 strictly
+        pane.tabs[0].set_lock_mode(TabLockMode::Locked);
+        assert!(pane.tabs[0].is_locked());
+        assert_eq!(pane.tabs[0].locked_root, Some(PathBuf::from("/tmp/root")));
+
+        // Locked tab cannot be closed
+        pane.close_tab(0, PathBuf::from("/tmp"));
+        assert_eq!(pane.tabs.len(), 2);
+
+        // Switch tab 1 to LockedAllowChange
+        pane.tabs[1].set_lock_mode(TabLockMode::LockedAllowChange);
+        assert!(pane.tabs[1].is_locked());
+        assert_eq!(pane.tabs[1].locked_root, Some(PathBuf::from("/tmp/root")));
+        pane.close_tab(1, PathBuf::from("/tmp"));
+        assert_eq!(pane.tabs.len(), 2);
+
+        // Unlock tab 1 -> now closable
+        pane.tabs[1].set_lock_mode(TabLockMode::Unlocked);
+        assert!(!pane.tabs[1].is_locked());
+        assert_eq!(pane.tabs[1].locked_root, None);
+        pane.close_tab(1, PathBuf::from("/tmp"));
+        assert_eq!(pane.tabs.len(), 1);
     }
 }

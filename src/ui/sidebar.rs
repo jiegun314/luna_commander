@@ -120,6 +120,7 @@ pub fn render_sidebar(ui: &mut egui::Ui, state: &mut AppState) -> Vec<SidebarAct
                 |ui| {
                     egui::ScrollArea::vertical()
                         .id_salt("sidebar_scroll")
+                        .auto_shrink([false, false])
                         .show(ui, |ui| {
                             render_section(
                                 ui,
@@ -128,7 +129,7 @@ pub fn render_sidebar(ui: &mut egui::Ui, state: &mut AppState) -> Vec<SidebarAct
                                 &state.sidebar.sections.quick_access,
                                 active_path.as_deref(),
                                 modal_open,
-                                pal.dir_color,
+                                pal.accent_primary,
                                 &mut actions,
                             );
                             ui.add_space(4.0);
@@ -139,7 +140,7 @@ pub fn render_sidebar(ui: &mut egui::Ui, state: &mut AppState) -> Vec<SidebarAct
                                 &state.sidebar.sections.favorites,
                                 active_path.as_deref(),
                                 modal_open,
-                                pal.dir_color,
+                                pal.accent_primary,
                                 &mut actions,
                             );
                             ui.add_space(4.0);
@@ -150,7 +151,7 @@ pub fn render_sidebar(ui: &mut egui::Ui, state: &mut AppState) -> Vec<SidebarAct
                                 &state.sidebar.sections.locations,
                                 active_path.as_deref(),
                                 modal_open,
-                                pal.dir_color,
+                                pal.accent_primary,
                                 &mut actions,
                             );
                         });
@@ -164,35 +165,19 @@ pub fn render_sidebar(ui: &mut egui::Ui, state: &mut AppState) -> Vec<SidebarAct
                 ThemeMode::Dark => Icon::Sun,
                 ThemeMode::Light => Icon::Moon,
             };
-            if ui
-                .add_enabled(
-                    !modal_open,
-                    egui::Button::new(icon_label_job(theme_icon, 16.0, "切换主题", 13.5))
-                        .frame(false),
-                )
-                .clicked()
-            {
-                actions.push(SidebarAction::App(AppAction::ToggleTheme));
-            }
-            if ui
-                .add_enabled(
-                    !modal_open,
-                    egui::Button::new(icon_label_job(Icon::Keyboard, 16.0, "快捷键速查", 13.5))
-                        .frame(false),
-                )
-                .clicked()
-            {
-                actions.push(SidebarAction::App(AppAction::OpenShortcutsHelp));
-            }
-            if ui
-                .add_enabled(
-                    !modal_open,
-                    egui::Button::new(icon_label_job(Icon::Info, 16.0, "关于", 13.5))
-                        .frame(false),
-                )
-                .clicked()
-            {
-                actions.push(SidebarAction::App(AppAction::OpenAbout));
+            for (icon, label, app_action) in [
+                (theme_icon, "切换主题", AppAction::ToggleTheme),
+                (Icon::Keyboard, "快捷键速查", AppAction::OpenShortcutsHelp),
+                (Icon::Info, "关于", AppAction::OpenAbout),
+            ] {
+                let job = icon_label_job(icon, 16.0, label, 13.5);
+                if ui
+                    .add_enabled(!modal_open, egui::Button::selectable(false, job))
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .clicked()
+                {
+                    actions.push(SidebarAction::App(app_action));
+                }
             }
         });
 

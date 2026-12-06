@@ -1,7 +1,8 @@
 use crate::io::archive::is_supported_archive;
+use crate::io::dir::entry_extension;
 use crate::io::DirEntryInfo;
 use crate::state::actions::{can_execute_for_tab, AppAction};
-use crate::state::pane::{split_breadcrumb_segments, PaneState, SortColumn};
+use crate::state::pane::{split_breadcrumb_segments, PaneState, SortColumn, TabLockMode};
 use crate::state::persist::{AccentColor, ColumnWidths, ThemeMode};
 use crate::state::PaneSide;
 use crate::ui::icons::{
@@ -39,6 +40,8 @@ pub enum PaneViewAction {
     NewTab(PaneSide),
     CloseTab(PaneSide, usize),
     SwitchTab(PaneSide, usize),
+    SetTabLock(PaneSide, usize, TabLockMode),
+    ReturnToLockedDir(PaneSide, usize),
     ContextAppAction(PaneSide, AppAction),
 }
 
@@ -90,7 +93,7 @@ pub fn render_pane(
 
             // Per-pane independent horizontal scrollable tab bar
             let active_tab_idx = pane.active_tab;
-            let tab_summaries: Vec<(String, String, bool)> = pane
+            let tab_summaries: Vec<(String, String, bool, TabLockMode, bool)> = pane
                 .tabs
                 .iter()
                 .map(|t| {
@@ -102,7 +105,9 @@ pub fn render_pane(
                         .filter(|s| !s.is_empty())
                         .unwrap_or_else(|| full.clone());
                     let has_filter = !t.filter_text.trim().is_empty();
-                    (title, full, has_filter)
+                    let can_return_locked = t.lock_mode == TabLockMode::LockedAllowChange
+                        && t.locked_root.as_ref().is_some_and(|r| r != &t.current_path);
+                    (title, full, has_filter, t.lock_mode, can_return_locked)
                 })
                 .collect();
 
@@ -112,14 +117,22 @@ pub fn render_pane(
                     .max_width((ui.available_width() - 32.0).max(60.0))
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
-                            for (idx, (title, full_path, has_filter)) in
+                            for (idx, (title, full_path, has_filter, lock_mode, can_return_locked)) in
                                 tab_summaries.iter().enumerate()
                             {
                                 let selected = idx == active_tab_idx;
+                                let is_locked = *lock_mode != TabLockMode::Unlocked;
                                 let label = if *has_filter {
                                     format!("{title} [f]")
                                 } else {
                                     title.clone()
+                                };
+                                let tooltip = match lock_mode {
+                                    TabLockMode::Unlocked => full_path.clone(),
+                                    TabLockMode::Locked => format!("{full_path}\n[已锁定标签]"),
+                                    TabLockMode::LockedAllowChange => {
+                                        format!("{full_path}\n[已锁定（允许目录变更）]")
+                                    }
                                 };
                                 let (fill, stroke, text_color) = if selected {
                                     (
@@ -142,6 +155,27 @@ pub fn render_pane(
                                     .show(ui, |ui| {
                                         ui.horizontal(|ui| {
                                             ui.spacing_mut().item_spacing.x = 4.0;
+                                            match lock_mode {
+                                                TabLockMode::Locked => {
+                                                    ui.add(
+                                                        egui::Label::new(
+                                                            icon_rich_text(Icon::Lock, 12.5)
+                                                                .color(text_color),
+                                                        )
+                                                        .selectable(false),
+                                                    );
+                                                }
+                                                TabLockMode::LockedAllowChange => {
+                                                    ui.add(
+                                                        egui::Label::new(
+                                                            icon_rich_text(Icon::LockOpen, 12.5)
+                                                                .color(text_color),
+                                                        )
+                                                        .selectable(false),
+                                                    );
+                                                }
+                                                TabLockMode::Unlocked => {}
+                                            }
                                             let mut title_rt = RichText::new(label).color(text_color);
                                             if selected {
                                                 title_rt = title_rt.strong();
@@ -152,28 +186,92 @@ pub fn render_pane(
                                                         .frame(false)
                                                         .min_size(egui::vec2(0.0, 20.0)),
                                                 )
-                                                .on_hover_text(full_path);
+                                                .on_hover_text(tooltip);
                                             if tab_resp.clicked() {
                                                 actions.push(PaneViewAction::FocusPane(side));
                                                 actions.push(PaneViewAction::SwitchTab(side, idx));
                                             }
-                                            if tab_resp.middle_clicked() {
+                                            if !is_locked && tab_resp.middle_clicked() {
                                                 actions.push(PaneViewAction::FocusPane(side));
                                                 actions.push(PaneViewAction::CloseTab(side, idx));
                                             }
-                                            let close_resp = ui
-                                                .add(
-                                                    egui::Button::new(
-                                                        icon_rich_text(Icon::X, 13.0)
-                                                            .color(text_color),
+                                            tab_resp.context_menu(|ui| {
+                                                let locked_checked =
+                                                    *lock_mode == TabLockMode::Locked;
+                                                if ui
+                                                    .checkbox(&mut locked_checked.clone(), "锁定标签")
+                                                    .clicked()
+                                                {
+                                                    let next = if locked_checked {
+                                                        TabLockMode::Unlocked
+                                                    } else {
+                                                        TabLockMode::Locked
+                                                    };
+                                                    actions.push(PaneViewAction::SetTabLock(
+                                                        side, idx, next,
+                                                    ));
+                                                    ui.close();
+                                                }
+                                                let allow_change_checked =
+                                                    *lock_mode == TabLockMode::LockedAllowChange;
+                                                if ui
+                                                    .checkbox(
+                                                        &mut allow_change_checked.clone(),
+                                                        "锁定标签（允许目录变更）",
                                                     )
-                                                    .frame(false)
-                                                    .min_size(egui::vec2(18.0, 18.0)),
-                                                )
-                                                .on_hover_text("Close tab (Cmd/Ctrl+W)");
-                                            if close_resp.clicked() {
-                                                actions.push(PaneViewAction::FocusPane(side));
-                                                actions.push(PaneViewAction::CloseTab(side, idx));
+                                                    .clicked()
+                                                {
+                                                    let next = if allow_change_checked {
+                                                        TabLockMode::Unlocked
+                                                    } else {
+                                                        TabLockMode::LockedAllowChange
+                                                    };
+                                                    actions.push(PaneViewAction::SetTabLock(
+                                                        side, idx, next,
+                                                    ));
+                                                    ui.close();
+                                                }
+                                                if *can_return_locked
+                                                    && ui.button("回到锁定目录").clicked()
+                                                {
+                                                    actions.push(PaneViewAction::ReturnToLockedDir(
+                                                        side, idx,
+                                                    ));
+                                                    ui.close();
+                                                }
+                                                ui.separator();
+                                                if ui.button("新建标签页 (Cmd/Ctrl+T)").clicked() {
+                                                    actions.push(PaneViewAction::FocusPane(side));
+                                                    actions.push(PaneViewAction::NewTab(side));
+                                                    ui.close();
+                                                }
+                                                if ui
+                                                    .add_enabled(
+                                                        !is_locked,
+                                                        egui::Button::new("关闭标签页"),
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    actions.push(PaneViewAction::FocusPane(side));
+                                                    actions.push(PaneViewAction::CloseTab(side, idx));
+                                                    ui.close();
+                                                }
+                                            });
+                                            if !is_locked {
+                                                let close_resp = ui
+                                                    .add(
+                                                        egui::Button::new(
+                                                            icon_rich_text(Icon::X, 13.0)
+                                                                .color(text_color),
+                                                        )
+                                                        .frame(false)
+                                                        .min_size(egui::vec2(18.0, 18.0)),
+                                                    )
+                                                    .on_hover_text("Close tab (Cmd/Ctrl+W)");
+                                                if close_resp.clicked() {
+                                                    actions.push(PaneViewAction::FocusPane(side));
+                                                    actions.push(PaneViewAction::CloseTab(side, idx));
+                                                }
                                             }
                                         });
                                     });
@@ -203,6 +301,18 @@ pub fn render_pane(
                     actions.push(PaneViewAction::NewTab(side));
                 }
             });
+
+            ui.add_space(2.0);
+            let (tab_sep_rect, _) =
+                ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), egui::Sense::hover());
+            if ui.is_rect_visible(tab_sep_rect) {
+                ui.painter().hline(
+                    tab_sep_rect.x_range(),
+                    tab_sep_rect.center().y,
+                    egui::Stroke::new(1.0, pal.toolbar_divider),
+                );
+            }
+            ui.add_space(3.0);
 
             let tab = pane.active_tab_mut();
 
@@ -311,55 +421,173 @@ pub fn render_pane(
                         tab.path_input = tab.current_path.to_string_lossy().into_owned();
                     }
 
-                    if let Some(ref loc) = tab.archive_location {
-                        ui.label(icon_colored(Icon::FileArchive, 16.0, pal.archive_color));
-                        let label = if loc.inner_dir.is_empty() {
-                            format!("{}::/", loc.archive_path.display())
-                        } else {
-                            format!("{}::/{}", loc.archive_path.display(), loc.inner_dir)
-                        };
-                        ui.add(egui::Label::new(RichText::new(label).strong()).truncate());
-                    } else {
-                        let segments = split_breadcrumb_segments(&tab.current_path);
-                        let last_idx = segments.len().saturating_sub(1);
-                        egui::ScrollArea::horizontal()
-                            .id_salt(("breadcrumb", side, tab.id))
-                            .stick_to_right(true)
-                            .show(ui, |ui| {
-                                ui.horizontal(|ui| {
-                                    for (idx, seg) in segments.iter().enumerate() {
-                                        if idx > 0 {
-                                            ui.add(
-                                                egui::Label::new(
-                                                    icon_rich_text(Icon::ChevronRight, 14.0).weak(),
-                                                )
-                                                .selectable(false),
-                                            );
-                                        }
-                                        let is_current = idx == last_idx;
-                                        let text = if is_current {
-                                            RichText::new(&seg.label).strong()
-                                        } else {
-                                            RichText::new(&seg.label)
-                                        };
-                                        let resp = ui
-                                            .add(egui::Button::new(text).frame(false))
-                                            .on_hover_text(seg.full_path.to_string_lossy().as_ref());
-                                        if resp.clicked() {
-                                            actions.push(PaneViewAction::FocusPane(side));
-                                            if is_current {
-                                                actions.push(PaneViewAction::Refresh(side));
-                                            } else {
-                                                actions.push(PaneViewAction::NavigateTo(
-                                                    side,
-                                                    seg.full_path.clone(),
-                                                ));
-                                            }
-                                        }
-                                    }
-                                });
-                            });
+                    // Visual separator between left action buttons and breadcrumb container
+                    ui.add_space(4.0);
+                    let (div_rect, _) =
+                        ui.allocate_exact_size(egui::vec2(1.0, 16.0), egui::Sense::hover());
+                    if ui.is_rect_visible(div_rect) {
+                        ui.painter().vline(
+                            div_rect.center().x,
+                            div_rect.y_range(),
+                            egui::Stroke::new(1.0, pal.toolbar_divider),
+                        );
                     }
+                    ui.add_space(4.0);
+
+                    let is_dark = cfg.theme_mode == ThemeMode::Dark;
+                    let nav_bg = if is_dark {
+                        egui::Color32::from_white_alpha(14)
+                    } else {
+                        egui::Color32::from_black_alpha(12)
+                    };
+                    let seg_hover_bg = if is_dark {
+                        egui::Color32::from_white_alpha(26)
+                    } else {
+                        egui::Color32::from_black_alpha(18)
+                    };
+
+                    let nav_width = ui.available_width().max(40.0);
+                    let (nav_rect, _) = ui.allocate_exact_size(
+                        egui::vec2(nav_width, COMPACT_ICON_BUTTON_SIZE),
+                        egui::Sense::hover(),
+                    );
+                    if ui.is_rect_visible(nav_rect) {
+                        ui.painter().rect_filled(
+                            nav_rect,
+                            egui::CornerRadius::same(6),
+                            nav_bg,
+                        );
+                        ui.painter().rect_stroke(
+                            nav_rect,
+                            egui::CornerRadius::same(6),
+                            egui::Stroke::new(1.0, pal.toolbar_divider),
+                            egui::StrokeKind::Inside,
+                        );
+                    }
+                    let inner_rect = nav_rect.shrink2(egui::vec2(8.0, 0.0));
+                    ui.scope_builder(
+                        egui::UiBuilder::new()
+                            .max_rect(inner_rect)
+                            .layout(egui::Layout::left_to_right(Align::Center)),
+                        |ui| {
+                            ui.spacing_mut().interact_size.y = 18.0;
+                            if let Some(ref loc) = tab.archive_location {
+                                ui.label(icon_colored(
+                                    Icon::FileArchive,
+                                    15.0,
+                                    pal.archive_color,
+                                ));
+                                let label = if loc.inner_dir.is_empty() {
+                                    format!("{}::/", loc.archive_path.display())
+                                } else {
+                                    format!(
+                                        "{}::/{}",
+                                        loc.archive_path.display(),
+                                        loc.inner_dir
+                                    )
+                                };
+                                ui.add(
+                                    egui::Label::new(RichText::new(label).strong()).truncate(),
+                                );
+                            } else {
+                                let segments = split_breadcrumb_segments(&tab.current_path);
+                                let last_idx = segments.len().saturating_sub(1);
+                                egui::ScrollArea::horizontal()
+                                    .id_salt(("breadcrumb", side, tab.id))
+                                    .max_height(COMPACT_ICON_BUTTON_SIZE)
+                                    .scroll_bar_visibility(
+                                        egui::scroll_area::ScrollBarVisibility::AlwaysHidden,
+                                    )
+                                    .stick_to_right(true)
+                                    .show(ui, |ui| {
+                                        let s = ui.style_mut();
+                                        s.spacing.item_spacing.x = 2.0;
+                                        s.spacing.interact_size.y = 18.0;
+                                        s.spacing.button_padding = egui::vec2(6.0, 0.0);
+                                        s.visuals.widgets.inactive.weak_bg_fill =
+                                            egui::Color32::TRANSPARENT;
+                                        s.visuals.widgets.inactive.bg_stroke = egui::Stroke::NONE;
+                                        s.visuals.widgets.inactive.corner_radius =
+                                            egui::CornerRadius::same(4);
+                                        s.visuals.widgets.inactive.expansion = 0.0;
+                                        s.visuals.widgets.hovered.weak_bg_fill = seg_hover_bg;
+                                        s.visuals.widgets.hovered.bg_stroke =
+                                            egui::Stroke::new(1.0, pal.accent_border);
+                                        s.visuals.widgets.hovered.corner_radius =
+                                            egui::CornerRadius::same(4);
+                                        s.visuals.widgets.hovered.expansion = 0.0;
+                                        s.visuals.widgets.active.weak_bg_fill = seg_hover_bg;
+                                        s.visuals.widgets.active.bg_stroke =
+                                            egui::Stroke::new(1.0, pal.accent_border);
+                                        s.visuals.widgets.active.corner_radius =
+                                            egui::CornerRadius::same(4);
+                                        s.visuals.widgets.active.expansion = 0.0;
+
+                                        ui.allocate_ui_with_layout(
+                                            egui::vec2(
+                                                ui.available_width(),
+                                                COMPACT_ICON_BUTTON_SIZE,
+                                            ),
+                                            egui::Layout::left_to_right(Align::Center),
+                                            |ui| {
+                                                for (idx, seg) in segments.iter().enumerate() {
+                                                    if idx > 0 {
+                                                        ui.add(
+                                                            egui::Label::new(
+                                                                icon_rich_text(
+                                                                    Icon::ChevronRight,
+                                                                    13.0,
+                                                                )
+                                                                .weak(),
+                                                            )
+                                                            .selectable(false),
+                                                        );
+                                                    }
+                                                    let is_current = idx == last_idx;
+                                                    let text = if is_current {
+                                                        RichText::new(&seg.label)
+                                                            .strong()
+                                                            .color(pal.text_primary)
+                                                    } else {
+                                                        RichText::new(&seg.label)
+                                                            .color(pal.text_secondary)
+                                                    };
+                                                    let resp = ui
+                                                        .add(
+                                                            egui::Button::new(text)
+                                                                .min_size(egui::vec2(0.0, 18.0)),
+                                                        )
+                                                        .on_hover_cursor(
+                                                            egui::CursorIcon::PointingHand,
+                                                        )
+                                                        .on_hover_text(
+                                                            seg.full_path
+                                                                .to_string_lossy()
+                                                                .as_ref(),
+                                                        );
+                                                    if resp.clicked() {
+                                                        actions
+                                                            .push(PaneViewAction::FocusPane(side));
+                                                        if is_current {
+                                                            actions.push(PaneViewAction::Refresh(
+                                                                side,
+                                                            ));
+                                                        } else {
+                                                            actions.push(
+                                                                PaneViewAction::NavigateTo(
+                                                                    side,
+                                                                    seg.full_path.clone(),
+                                                                ),
+                                                            );
+                                                        }
+                                                    }
+                                                }
+                                            },
+                                        );
+                                    });
+                            }
+                        },
+                    );
                 }
             });
 
@@ -469,6 +697,7 @@ pub fn render_pane(
                         .sense(Sense::click())
                         .cell_layout(egui::Layout::left_to_right(Align::Center))
                         .column(Column::remainder().at_least(120.0))
+                        .column(Column::exact(56.0).resizable(false))
                         .column(Column::initial(column_widths.size).at_least(50.0))
                         .column(Column::initial(column_widths.modified).at_least(80.0))
                         .min_scrolled_height(0.0);
@@ -490,6 +719,20 @@ pub fn render_pane(
                                 if sort_header_button(ui, "Name", SortColumn::Name, sort_order) {
                                     actions.push(PaneViewAction::FocusPane(side));
                                     actions.push(PaneViewAction::ChangeSort(side, SortColumn::Name));
+                                }
+                            });
+                            header.col(|ui| {
+                                if sort_header_button(
+                                    ui,
+                                    "Ext",
+                                    SortColumn::Extension,
+                                    sort_order,
+                                ) {
+                                    actions.push(PaneViewAction::FocusPane(side));
+                                    actions.push(PaneViewAction::ChangeSort(
+                                        side,
+                                        SortColumn::Extension,
+                                    ));
                                 }
                             });
                             header.col(|ui| {
@@ -525,6 +768,7 @@ pub fn render_pane(
                                     row.col(|_| {});
                                     row.col(|_| {});
                                     row.col(|_| {});
+                                    row.col(|_| {});
                                     if row.response().clicked() {
                                         actions.push(PaneViewAction::FocusPane(side));
                                     }
@@ -535,6 +779,7 @@ pub fn render_pane(
                                 row.set_selected(!matches!(visual_state, RowVisualState::Normal));
 
                                 let entry_name = format_entry_name(entry);
+                                let entry_ext = entry_extension(entry);
                                 let entry_size = format_entry_size(entry);
                                 let entry_modified = format_modified(entry.modified);
                                 let text_color = if entry.metadata_error.is_some() {
@@ -578,6 +823,24 @@ pub fn render_pane(
                                             }
                                             ui.add(
                                                 egui::Label::new(rt).truncate().selectable(false),
+                                            );
+                                        },
+                                    );
+                                });
+
+                                row.col(|ui| {
+                                    centered_cell(
+                                        ui,
+                                        egui::Layout::left_to_right(Align::Center),
+                                        |ui| {
+                                            ui.add(
+                                                egui::Label::new(
+                                                    RichText::new(entry_ext)
+                                                        .size(font_size)
+                                                        .color(text_color),
+                                                )
+                                                .truncate()
+                                                .selectable(false),
                                             );
                                         },
                                     );

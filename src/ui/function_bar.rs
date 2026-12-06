@@ -53,16 +53,30 @@ pub fn render_function_key_bar(
         ),
     ];
 
+    let panel_frame = egui::Frame::side_top_panel(ui.style()).inner_margin(egui::Margin {
+        left: 12,
+        right: 12,
+        top: 6,
+        bottom: 6,
+    });
+
     egui::Panel::bottom("function_key_bar")
+        .frame(panel_frame)
         .resizable(false)
-        .exact_size(32.0)
+        .exact_size(38.0)
         .show(ui, |ui| {
-            ui.add_space(2.0);
+            let s = ui.style_mut();
+            s.spacing.item_spacing.x = 8.0;
+            s.visuals.widgets.inactive.expansion = 0.0;
+            s.visuals.widgets.hovered.expansion = 0.0;
+            s.visuals.widgets.active.expansion = 0.0;
+
             ui.columns(items.len(), |cols| {
                 for (idx, (action, label, tooltip)) in items.iter().enumerate() {
                     let enabled = can_execute_action(state, *action, text_input_focused);
                     cols[idx].centered_and_justified(|ui| {
-                        let btn = egui::Button::new(*label);
+                        let btn =
+                            egui::Button::new(*label).corner_radius(egui::CornerRadius::same(5));
                         if ui
                             .add_enabled(enabled, btn)
                             .on_hover_text(*tooltip)

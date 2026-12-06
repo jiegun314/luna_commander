@@ -4,10 +4,12 @@ use crate::io::updater::{GITHUB_OWNER, GITHUB_REPO};
 use crate::io::ConflictResolution;
 use crate::state::persist::ThemeMode;
 use crate::state::{ActiveModal, PaneSide, UpdateStatus};
+use crate::ui::icons::lucide_family;
 use crate::ui::pane_view::{format_bytes, format_modified};
-use crate::ui::theme::{current_accent_color, palette_with_accent};
+use crate::ui::theme::{current_accent_color, modal_style, ModalStyle};
 use egui::text::{CCursor, CCursorRange};
-use egui::{Color32, Key, Modifiers};
+use egui::{Color32, CornerRadius, Key, Modifiers};
+use lucide_icons::Icon;
 use std::path::PathBuf;
 
 const APP_ICON_BYTES: &[u8] = include_bytes!("../../assets/Luna_Commander_Icon.jpeg");
@@ -25,6 +27,61 @@ pub fn decode_app_icon_color_image(bytes: &[u8]) -> Option<egui::ColorImage> {
         return None;
     }
     Some(egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw()))
+}
+
+/// Applies a macOS-standard icon inset (824/1024) and rounded-corner alpha mask
+/// to a decoded image so Dock/taskbar icons match native macOS proportions.
+pub fn format_app_icon_rgba(img: &image::DynamicImage, target_size: u32) -> Option<egui::IconData> {
+    if target_size == 0 || img.width() == 0 || img.height() == 0 {
+        return None;
+    }
+    // macOS HIG: 824x824 body centered in 1024x1024 canvas with ~185px corner radius.
+    let body_size = ((target_size as f32) * (824.0 / 1024.0)).round().max(1.0) as u32;
+    let margin = (target_size - body_size) / 2;
+    let resized = img
+        .resize_exact(body_size, body_size, image::imageops::FilterType::Lanczos3)
+        .to_rgba8();
+
+    let mut canvas = vec![0u8; (target_size * target_size * 4) as usize];
+    let half = body_size as f32 * 0.5;
+    let radius = (body_size as f32) * (185.0 / 824.0);
+    let inner_half = (half - radius).max(0.0);
+
+    for y in 0..body_size {
+        for x in 0..body_size {
+            let px = (x as f32 + 0.5) - half;
+            let py = (y as f32 + 0.5) - half;
+            let qx = px.abs() - inner_half;
+            let qy = py.abs() - inner_half;
+            let dist = qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - radius;
+            let coverage = (0.75 - dist).clamp(0.0, 1.5) / 1.5;
+            if coverage <= 0.0 {
+                continue;
+            }
+            let src = resized.get_pixel(x, y);
+            let alpha = ((src[3] as f32) * coverage).round().clamp(0.0, 255.0) as u8;
+            let dst_idx = (((y + margin) * target_size + (x + margin)) * 4) as usize;
+            canvas[dst_idx] = src[0];
+            canvas[dst_idx + 1] = src[1];
+            canvas[dst_idx + 2] = src[2];
+            canvas[dst_idx + 3] = alpha;
+        }
+    }
+
+    Some(egui::IconData {
+        rgba: canvas,
+        width: target_size,
+        height: target_size,
+    })
+}
+
+/// Decodes the bundled application icon into `egui::IconData` for the OS Dock/taskbar/window.
+pub fn load_app_icon_data() -> Option<egui::IconData> {
+    if APP_ICON_BYTES.is_empty() {
+        return None;
+    }
+    let img = image::load_from_memory(APP_ICON_BYTES).ok()?;
+    format_app_icon_rgba(&img, 512)
 }
 
 fn about_icon_texture(ctx: &egui::Context) -> Option<egui::TextureHandle> {
@@ -109,41 +166,20 @@ pub fn render_modal(
     }
 
     let enter_pressed = ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
+    let style = active_modal_style(ctx);
 
-    let title = match modal {
-        ActiveModal::Mkdir { .. } => "New Folder",
-        ActiveModal::Rename { .. } => "Rename",
-        ActiveModal::ConfirmTrash { .. } => "Move to Trash",
-        ActiveModal::ConfirmTransfer { is_move, .. } => {
-            if *is_move {
-                "Move Items (F6)"
-            } else {
-                "Copy Items (F5)"
-            }
-        }
-        ActiveModal::Conflict { .. } => "File Conflict",
-        ActiveModal::MultiRename { .. } => "Multi-Rename Tool (Regex)",
-        ActiveModal::ShortcutsHelp => "Keyboard Shortcuts",
-        ActiveModal::About => "About Luna Commander",
+    let width = match modal {
+        ActiveModal::MultiRename { .. } => 640.0,
+        ActiveModal::Conflict { .. } => 580.0,
+        ActiveModal::ShortcutsHelp => 560.0,
+        ActiveModal::About => 540.0,
+        ActiveModal::ConfirmTrash { .. } | ActiveModal::ConfirmTransfer { .. } => 440.0,
+        ActiveModal::Mkdir { .. } | ActiveModal::Rename { .. } => 420.0,
     };
 
     let mut action = DialogAction::None;
 
-    let mut window = egui::Window::new(title)
-        .collapsible(false)
-        .resizable(false)
-        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]);
-    if matches!(modal, ActiveModal::MultiRename { .. }) {
-        window = window.fixed_size([620.0, 440.0]);
-    } else if matches!(modal, ActiveModal::ShortcutsHelp) {
-        window = window.fixed_size([480.0, 400.0]);
-    } else if matches!(modal, ActiveModal::About) {
-        window = window.fixed_size([520.0, 0.0]);
-    } else {
-        window = window.fixed_size([360.0, 0.0]);
-    }
-
-    window.show(ctx, |ui| match modal {
+    show_macos_modal(ctx, &style, width, |ui| match modal {
             ActiveModal::Mkdir {
                 pane,
                 tab_id,
@@ -152,32 +188,47 @@ pub fn render_modal(
                 error,
                 just_opened,
             } => {
-                ui.label(format!("Create in: {}", parent_dir.display()));
-                ui.add_space(6.0);
-
-                let output = crate::ui::centered_singleline(input)
-                    .desired_width(ui.available_width())
-                    .hint_text("Folder name")
-                    .show(ui);
-
-                if *just_opened {
-                    output.response.request_focus();
-                    *just_opened = false;
-                }
-
-                if let Some(err_msg) = error.as_deref() {
-                    ui.add_space(4.0);
-                    ui.colored_label(Color32::from_rgb(220, 90, 90), err_msg);
-                }
-
-                ui.add_space(8.0);
                 let mut confirm = enter_pressed;
                 let mut cancel = false;
                 ui.horizontal(|ui| {
-                    if ui.add(primary_confirm_button(ctx, "Create")).clicked() {
+                    modal_icon_badge(
+                        ui,
+                        Icon::FolderPlus,
+                        style.badge_accent_bg,
+                        style.badge_accent_fg,
+                    );
+                    ui.add_space(14.0);
+                    ui.vertical(|ui| {
+                        ui.set_max_width(340.0);
+                        modal_title(ui, &style, "新建文件夹");
+                        ui.add_space(6.0);
+                        modal_desc(ui, &style, &format!("创建位置: {}", parent_dir.display()));
+                        ui.add_space(10.0);
+
+                        let output = crate::ui::centered_singleline(input)
+                            .desired_width(ui.available_width())
+                            .hint_text("文件夹名称")
+                            .show(ui);
+
+                        if *just_opened {
+                            output.response.request_focus();
+                            *just_opened = false;
+                        }
+
+                        if let Some(err_msg) = error.as_deref() {
+                            ui.add_space(6.0);
+                            ui.colored_label(Color32::from_rgb(235, 95, 95), err_msg);
+                        }
+                    });
+                });
+
+                ui.add_space(18.0);
+                modal_button_row(ui, |ui| {
+                    if ui.add(modal_primary_button(&style, "创建")).clicked() {
                         confirm = true;
                     }
-                    if ui.button("Cancel").clicked() {
+                    ui.add_space(8.0);
+                    if ui.add(modal_secondary_button(&style, "取消")).clicked() {
                         cancel = true;
                     }
                 });
@@ -215,38 +266,54 @@ pub fn render_modal(
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_default();
-                ui.label(format!("Rename: {original_name}"));
-                ui.add_space(6.0);
-
-                let mut output = crate::ui::centered_singleline(input)
-                    .desired_width(ui.available_width())
-                    .hint_text("New name")
-                    .show(ui);
-
-                if *just_opened {
-                    output.response.request_focus();
-                    let end_chars = initial_selection_char_len(input, *is_dir);
-                    output.state.cursor.set_char_range(Some(CCursorRange::two(
-                        CCursor::new(0),
-                        CCursor::new(end_chars),
-                    )));
-                    output.state.store(ctx, output.response.id);
-                    *just_opened = false;
-                }
-
-                if let Some(err_msg) = error.as_deref() {
-                    ui.add_space(4.0);
-                    ui.colored_label(Color32::from_rgb(220, 90, 90), err_msg);
-                }
-
-                ui.add_space(8.0);
                 let mut confirm = enter_pressed;
                 let mut cancel = false;
+
                 ui.horizontal(|ui| {
-                    if ui.add(primary_confirm_button(ctx, "Rename")).clicked() {
+                    modal_icon_badge(
+                        ui,
+                        Icon::Pencil,
+                        style.badge_accent_bg,
+                        style.badge_accent_fg,
+                    );
+                    ui.add_space(14.0);
+                    ui.vertical(|ui| {
+                        ui.set_max_width(340.0);
+                        modal_title(ui, &style, &format!("重命名 “{original_name}”"));
+                        ui.add_space(6.0);
+                        modal_desc(ui, &style, "请输入新的文件或文件夹名称：");
+                        ui.add_space(10.0);
+
+                        let mut output = crate::ui::centered_singleline(input)
+                            .desired_width(ui.available_width())
+                            .hint_text("新名称")
+                            .show(ui);
+
+                        if *just_opened {
+                            output.response.request_focus();
+                            let end_chars = initial_selection_char_len(input, *is_dir);
+                            output.state.cursor.set_char_range(Some(CCursorRange::two(
+                                CCursor::new(0),
+                                CCursor::new(end_chars),
+                            )));
+                            output.state.store(ctx, output.response.id);
+                            *just_opened = false;
+                        }
+
+                        if let Some(err_msg) = error.as_deref() {
+                            ui.add_space(6.0);
+                            ui.colored_label(Color32::from_rgb(235, 95, 95), err_msg);
+                        }
+                    });
+                });
+
+                ui.add_space(18.0);
+                modal_button_row(ui, |ui| {
+                    if ui.add(modal_primary_button(&style, "重命名")).clicked() {
                         confirm = true;
                     }
-                    if ui.button("Cancel").clicked() {
+                    ui.add_space(8.0);
+                    if ui.add(modal_secondary_button(&style, "取消")).clicked() {
                         cancel = true;
                     }
                 });
@@ -277,44 +344,68 @@ pub fn render_modal(
                 source_dir,
                 paths,
             } => {
-                if paths.len() == 1 {
-                    let name = paths[0]
-                        .file_name()
-                        .map(|n| n.to_string_lossy().into_owned())
-                        .unwrap_or_else(|| paths[0].to_string_lossy().into_owned());
-                    ui.label(format!(
-                        "Move \"{name}\" to the system Trash / Recycle Bin?"
-                    ));
-                } else {
-                    ui.label(format!(
-                        "Move {} items to the system Trash / Recycle Bin?",
-                        paths.len()
-                    ));
-                    ui.add_space(4.0);
-                    const PREVIEW_LIMIT: usize = 5;
-                    for p in paths.iter().take(PREVIEW_LIMIT) {
-                        let name = p
-                            .file_name()
-                            .map(|n| n.to_string_lossy().into_owned())
-                            .unwrap_or_else(|| p.to_string_lossy().into_owned());
-                        ui.label(format!("• {name}"));
-                    }
-                    if paths.len() > PREVIEW_LIMIT {
-                        ui.label(format!("... and {} more", paths.len() - PREVIEW_LIMIT));
-                    }
-                }
+                ui.horizontal(|ui| {
+                    modal_icon_badge(
+                        ui,
+                        Icon::Trash2,
+                        style.badge_destructive_bg,
+                        style.badge_destructive_fg,
+                    );
+                    ui.add_space(14.0);
+                    ui.vertical(|ui| {
+                        ui.set_max_width(360.0);
+                        if paths.len() == 1 {
+                            let name = paths[0]
+                                .file_name()
+                                .map(|n| n.to_string_lossy().into_owned())
+                                .unwrap_or_else(|| paths[0].to_string_lossy().into_owned());
+                            modal_title(
+                                ui,
+                                &style,
+                                &format!("确定将 “{name}” 移入废纸篓吗？"),
+                            );
+                        } else {
+                            modal_title(
+                                ui,
+                                &style,
+                                &format!("确定将这 {} 个项目移入废纸篓吗？", paths.len()),
+                            );
+                            ui.add_space(6.0);
+                            const PREVIEW_LIMIT: usize = 5;
+                            for p in paths.iter().take(PREVIEW_LIMIT) {
+                                let name = p
+                                    .file_name()
+                                    .map(|n| n.to_string_lossy().into_owned())
+                                    .unwrap_or_else(|| p.to_string_lossy().into_owned());
+                                modal_desc(ui, &style, &format!("• {name}"));
+                            }
+                            if paths.len() > PREVIEW_LIMIT {
+                                modal_desc(
+                                    ui,
+                                    &style,
+                                    &format!("……以及另外 {} 项", paths.len() - PREVIEW_LIMIT),
+                                );
+                            }
+                        }
 
-                ui.add_space(4.0);
-                ui.weak("Items will be moved to the OS Trash / Recycle Bin (not permanently deleted).");
-                ui.add_space(8.0);
+                        ui.add_space(6.0);
+                        modal_desc(
+                            ui,
+                            &style,
+                            "项目将移入系统废纸篓 / 回收站（不会永久删除）。",
+                        );
+                    });
+                });
 
+                ui.add_space(18.0);
                 let mut confirm = enter_pressed;
                 let mut cancel = false;
-                ui.horizontal(|ui| {
-                    if ui.add(primary_confirm_button(ctx, "Move to Trash")).clicked() {
+                modal_button_row(ui, |ui| {
+                    if ui.add(modal_destructive_button(&style, "移入回收站")).clicked() {
                         confirm = true;
                     }
-                    if ui.button("Cancel").clicked() {
+                    ui.add_space(8.0);
+                    if ui.add(modal_secondary_button(&style, "取消")).clicked() {
                         cancel = true;
                     }
                 });
@@ -340,21 +431,41 @@ pub fn render_modal(
                 target_dir,
                 sources,
             } => {
-                let verb = if *is_move { "Move" } else { "Copy" };
-                ui.label(format!(
-                    "{verb} {} item(s) to:\n{}",
-                    sources.len(),
-                    target_dir.display()
-                ));
-                ui.add_space(8.0);
+                let verb = if *is_move { "移动" } else { "复制" };
+                let badge_icon = if *is_move {
+                    Icon::FolderInput
+                } else {
+                    Icon::Copy
+                };
+                ui.horizontal(|ui| {
+                    modal_icon_badge(
+                        ui,
+                        badge_icon,
+                        style.badge_accent_bg,
+                        style.badge_accent_fg,
+                    );
+                    ui.add_space(14.0);
+                    ui.vertical(|ui| {
+                        ui.set_max_width(360.0);
+                        modal_title(
+                            ui,
+                            &style,
+                            &format!("确定{verb} {} 个项目吗？", sources.len()),
+                        );
+                        ui.add_space(6.0);
+                        modal_desc(ui, &style, &format!("目标位置: {}", target_dir.display()));
+                    });
+                });
 
+                ui.add_space(18.0);
                 let mut confirm = enter_pressed;
                 let mut cancel = false;
-                ui.horizontal(|ui| {
-                    if ui.add(primary_confirm_button(ctx, verb)).clicked() {
+                modal_button_row(ui, |ui| {
+                    if ui.add(modal_primary_button(&style, verb)).clicked() {
                         confirm = true;
                     }
-                    if ui.button("Cancel").clicked() {
+                    ui.add_space(8.0);
+                    if ui.add(modal_secondary_button(&style, "取消")).clicked() {
                         cancel = true;
                     }
                 });
@@ -382,51 +493,62 @@ pub fn render_modal(
                 error,
                 just_opened,
             } => {
-                let kind_label = if conflict.is_dir { "Folder" } else { "File" };
-                ui.label(format!(
-                    "{kind_label} already exists at destination:"
-                ));
-                ui.strong(conflict.target_path.to_string_lossy().as_ref());
-                ui.add_space(6.0);
+                let kind_label = if conflict.is_dir { "文件夹" } else { "文件" };
+                ui.horizontal(|ui| {
+                    modal_icon_badge(
+                        ui,
+                        Icon::TriangleAlert,
+                        style.badge_destructive_bg,
+                        style.badge_destructive_fg,
+                    );
+                    ui.add_space(14.0);
+                    ui.vertical(|ui| {
+                        ui.set_max_width(390.0);
+                        modal_title(ui, &style, &format!("目标位置已存在同名{kind_label}"));
+                        ui.add_space(4.0);
+                        modal_desc(ui, &style, conflict.target_path.to_string_lossy().as_ref());
+                    });
+                });
+                ui.add_space(12.0);
 
                 ui.columns(2, |cols| {
                     cols[0].group(|ui| {
-                        ui.strong("Source");
+                        ui.strong("来源");
                         ui.weak(conflict.source_path.to_string_lossy().as_ref());
                         ui.label(format!(
-                            "Size: {}",
+                            "大小: {}",
                             conflict
                                 .source_size
                                 .map(format_bytes)
-                                .unwrap_or_else(|| "<DIR>".to_string())
+                                .unwrap_or_else(|| "<文件夹>".to_string())
                         ));
                         ui.label(format!(
-                            "Modified: {}",
+                            "修改时间: {}",
                             format_modified(conflict.source_modified)
                         ));
                     });
                     cols[1].group(|ui| {
-                        ui.strong("Destination");
+                        ui.strong("目标");
                         ui.label(format!(
-                            "Size: {}",
+                            "大小: {}",
                             conflict
                                 .target_size
                                 .map(format_bytes)
-                                .unwrap_or_else(|| "<DIR>".to_string())
+                                .unwrap_or_else(|| "<文件夹>".to_string())
                         ));
                         ui.label(format!(
-                            "Modified: {}",
+                            "修改时间: {}",
                             format_modified(conflict.target_modified)
                         ));
                     });
                 });
 
-                ui.add_space(8.0);
+                ui.add_space(14.0);
 
                 if *rename_mode {
                     let output = crate::ui::centered_singleline(rename_input)
                         .desired_width(ui.available_width())
-                        .hint_text("New name")
+                        .hint_text("新名称")
                         .show(ui);
 
                     if *just_opened {
@@ -435,21 +557,23 @@ pub fn render_modal(
                     }
 
                     if let Some(err_msg) = error.as_deref() {
-                        ui.add_space(4.0);
-                        ui.colored_label(Color32::from_rgb(220, 90, 90), err_msg);
+                        ui.add_space(6.0);
+                        ui.colored_label(Color32::from_rgb(235, 95, 95), err_msg);
                     }
 
-                    ui.add_space(6.0);
+                    ui.add_space(16.0);
                     let mut submit_rename = enter_pressed;
-                    ui.horizontal(|ui| {
-                        if ui.add(primary_confirm_button(ctx, "Apply Rename")).clicked() {
+                    modal_button_row(ui, |ui| {
+                        if ui.add(modal_primary_button(&style, "应用重命名")).clicked() {
                             submit_rename = true;
                         }
-                        if ui.button("Suggest").clicked() {
+                        ui.add_space(8.0);
+                        if ui.add(modal_secondary_button(&style, "建议名称")).clicked() {
                             *rename_input = conflict.suggested_name.clone();
                             *error = None;
                         }
-                        if ui.button("Back").clicked() {
+                        ui.add_space(8.0);
+                        if ui.add(modal_secondary_button(&style, "返回")).clicked() {
                             *rename_mode = false;
                             *error = None;
                         }
@@ -484,24 +608,29 @@ pub fn render_modal(
                         }
                     });
 
-                    ui.horizontal_wrapped(|ui| {
-                        if ui.button("Overwrite (O)").clicked() {
+                    modal_button_row(ui, |ui| {
+                        if ui.add(modal_primary_button(&style, "覆盖 (O)")).clicked() {
                             chosen = Some(ConflictResolution::Overwrite);
                         }
-                        if ui.button("Overwrite All (A)").clicked() {
+                        ui.add_space(8.0);
+                        if ui.add(modal_secondary_button(&style, "全部覆盖 (A)")).clicked() {
                             chosen = Some(ConflictResolution::OverwriteAll);
                         }
-                        if ui.button("Skip (S)").clicked() {
+                        ui.add_space(8.0);
+                        if ui.add(modal_secondary_button(&style, "跳过 (S)")).clicked() {
                             chosen = Some(ConflictResolution::Skip);
                         }
-                        if ui.button("Skip All (K)").clicked() {
+                        ui.add_space(8.0);
+                        if ui.add(modal_secondary_button(&style, "全部跳过 (K)")).clicked() {
                             chosen = Some(ConflictResolution::SkipAll);
                         }
-                        if ui.button("Rename (R)").clicked() {
+                        ui.add_space(8.0);
+                        if ui.add(modal_secondary_button(&style, "重命名 (R)")).clicked() {
                             *rename_mode = true;
                             *just_opened = true;
                         }
-                        if ui.button("Cancel Task (Esc)").clicked() {
+                        ui.add_space(8.0);
+                        if ui.add(modal_secondary_button(&style, "取消任务 (Esc)")).clicked() {
                             chosen = Some(ConflictResolution::CancelTask);
                         }
                     });
@@ -525,14 +654,29 @@ pub fn render_modal(
                 plan,
                 just_opened,
             } => {
+                ui.horizontal(|ui| {
+                    modal_icon_badge(
+                        ui,
+                        Icon::Pencil,
+                        style.badge_accent_bg,
+                        style.badge_accent_fg,
+                    );
+                    ui.add_space(12.0);
+                    ui.vertical(|ui| {
+                        modal_title(ui, &style, "批量重命名工具 (正则)");
+                        ui.add_space(4.0);
+                        modal_desc(ui, &style, "使用正则表达式实时预览并重命名所选项目");
+                    });
+                });
+                ui.add_space(12.0);
                 let mut changed = false;
 
                 crate::ui::centered_row(ui, 28.0, |ui| {
-                    ui.label("Pattern (Regex):");
+                    ui.label("匹配模式 (正则):");
                     let pat_resp = ui.add(
                         crate::ui::centered_singleline(&mut options.pattern)
                             .desired_width(ui.available_width())
-                            .hint_text(r"e.g. photo_(\d+)"),
+                            .hint_text(r"例如 photo_(\d+)"),
                     );
                     if *just_opened {
                         pat_resp.request_focus();
@@ -544,11 +688,11 @@ pub fn render_modal(
                 });
 
                 crate::ui::centered_row(ui, 28.0, |ui| {
-                    ui.label("Replace with:   ");
+                    ui.label("替换为:          ");
                     let rep_resp = ui.add(
                         crate::ui::centered_singleline(&mut options.replacement)
                             .desired_width(ui.available_width())
-                            .hint_text(r"e.g. img_$1"),
+                            .hint_text(r"例如 img_$1"),
                     );
                     if rep_resp.changed() {
                         changed = true;
@@ -557,19 +701,19 @@ pub fn render_modal(
 
                 ui.horizontal(|ui| {
                     if ui
-                        .checkbox(&mut options.case_insensitive, "Case insensitive")
+                        .checkbox(&mut options.case_insensitive, "忽略大小写")
                         .changed()
                     {
                         changed = true;
                     }
                     if ui
-                        .checkbox(&mut options.replace_all, "Replace all")
+                        .checkbox(&mut options.replace_all, "全部替换")
                         .changed()
                     {
                         changed = true;
                     }
                     if ui
-                        .checkbox(&mut options.stem_only, "Stem only (keep extension)")
+                        .checkbox(&mut options.stem_only, "仅修改主文件名 (保留扩展名)")
                         .changed()
                     {
                         changed = true;
@@ -581,7 +725,10 @@ pub fn render_modal(
                 }
 
                 if let Some(ref err) = plan.regex_error {
-                    ui.colored_label(Color32::from_rgb(220, 90, 90), format!("Regex error: {err}"));
+                    ui.colored_label(
+                        Color32::from_rgb(220, 90, 90),
+                        format!("正则表达式错误: {err}"),
+                    );
                 } else {
                     let valid_count = plan
                         .rows
@@ -601,11 +748,11 @@ pub fn render_modal(
                     if error_count > 0 {
                         ui.colored_label(
                             Color32::from_rgb(220, 90, 90),
-                            format!("{valid_count} ready, {error_count} error/conflict(s)"),
+                            format!("{valid_count} 项就绪，{error_count} 项存在错误或冲突"),
                         );
                     } else {
                         ui.weak(format!(
-                            "{} item(s), {valid_count} will be renamed",
+                            "共 {} 项，将重命名 {valid_count} 项",
                             plan.rows.len()
                         ));
                     }
@@ -627,13 +774,13 @@ pub fn render_modal(
                             .column(egui_extras::Column::remainder().at_least(120.0))
                             .header(20.0, |mut header| {
                                 header.col(|ui| {
-                                    ui.strong("Old Name");
+                                    ui.strong("原名称");
                                 });
                                 header.col(|ui| {
-                                    ui.strong("New Name");
+                                    ui.strong("新名称");
                                 });
                                 header.col(|ui| {
-                                    ui.strong("Status");
+                                    ui.strong("状态");
                                 });
                             })
                             .body(|body| {
@@ -643,30 +790,30 @@ pub fn render_modal(
                                     };
                                     let (status_text, color) = match &item.status {
                                         RenameItemStatus::Unchanged => {
-                                            ("Unchanged".to_string(), Color32::GRAY)
+                                            ("未变更".to_string(), Color32::GRAY)
                                         }
                                         RenameItemStatus::Valid => (
-                                            "Valid".to_string(),
+                                            "就绪".to_string(),
                                             Color32::from_rgb(100, 200, 120),
                                         ),
                                         RenameItemStatus::EmptyName => (
-                                            "Empty name".to_string(),
+                                            "名称为空".to_string(),
                                             Color32::from_rgb(220, 90, 90),
                                         ),
                                         RenameItemStatus::InvalidPath(e) => (
-                                            format!("Invalid: {e}"),
+                                            format!("无效: {e}"),
                                             Color32::from_rgb(220, 90, 90),
                                         ),
                                         RenameItemStatus::InvalidRegex(_) => (
-                                            "Invalid regex".to_string(),
+                                            "正则无效".to_string(),
                                             Color32::from_rgb(220, 90, 90),
                                         ),
                                         RenameItemStatus::ConflictExisting => (
-                                            "Conflict (exists)".to_string(),
+                                            "与现有文件冲突".to_string(),
                                             Color32::from_rgb(220, 90, 90),
                                         ),
                                         RenameItemStatus::ConflictDuplicate => (
-                                            "Duplicate target".to_string(),
+                                            "目标名称重复".to_string(),
                                             Color32::from_rgb(220, 90, 90),
                                         ),
                                     };
@@ -695,20 +842,21 @@ pub fn render_modal(
                     },
                 );
 
-                ui.add_space(6.0);
+                ui.add_space(14.0);
                 let mut cancel = false;
                 let mut execute = false;
-                ui.horizontal(|ui| {
+                modal_button_row(ui, |ui| {
                     if ui
                         .add_enabled(
                             plan.can_execute(),
-                            primary_confirm_button(ctx, "Execute Rename"),
+                            modal_primary_button(&style, "执行重命名"),
                         )
                         .clicked()
                     {
                         execute = true;
                     }
-                    if ui.button("Cancel (Esc)").clicked() {
+                    ui.add_space(8.0);
+                    if ui.add(modal_secondary_button(&style, "取消 (Esc)")).clicked() {
                         cancel = true;
                     }
                 });
@@ -727,143 +875,188 @@ pub fn render_modal(
                 }
             }
             ActiveModal::ShortcutsHelp => {
-                egui::ScrollArea::vertical()
-                    .max_height(320.0)
-                    .show(ui, |ui| {
-                        for (group, bindings) in [
-                            (
-                                "Navigation & Panes",
-                                &[
-                                    ("Tab", "Switch active pane (Left / Right)"),
-                                    ("Up / Down / PgUp / PgDn / Home / End", "Move cursor"),
-                                    ("Enter", "Open directory / archive / file"),
-                                    ("Backspace", "Go to parent directory / exit archive"),
-                                    ("Cmd/Ctrl + L", "Edit path bar"),
-                                    ("Cmd/Ctrl + R", "Refresh active directory"),
-                                ][..],
-                            ),
-                            (
-                                "Selection & Tabs",
-                                &[
-                                    ("Space / Insert", "Toggle selection & advance"),
-                                    ("Cmd/Ctrl + A", "Select all visible items"),
-                                    ("Cmd/Ctrl + T / W", "New / Close tab"),
-                                    ("Cmd/Ctrl + Tab", "Next / Previous tab"),
-                                    ("Cmd/Ctrl + G or /", "Quick filter current directory"),
-                                ][..],
-                            ),
-                            (
-                                "File Operations & Tools",
-                                &[
-                                    ("F3 / Ctrl+Q", "Toggle Quick View / Preview"),
-                                    ("F4", "Open in system default app"),
-                                    ("F5 / F6", "Copy (or Extract) / Move to opposite pane"),
-                                    ("F7", "New folder"),
-                                    ("F2 / Shift+F6", "Rename entry"),
-                                    ("Cmd/Ctrl + M", "Multi-Rename Tool (Regex)"),
-                                    ("F8 / Delete", "Move to OS Trash / Recycle Bin"),
-                                    ("Cmd/Ctrl + F", "Recursive search panel"),
-                                ][..],
-                            ),
-                        ] {
-                            ui.strong(group);
-                            for (key, desc) in bindings {
-                                ui.horizontal(|ui| {
-                                    ui.monospace(*key);
-                                    ui.label("—");
-                                    ui.label(*desc);
-                                });
-                            }
-                            ui.add_space(6.0);
+                let is_dark = ctx.global_style().visuals.dark_mode;
+                let (border_color, header_fill) = modal_table_colors(is_dark);
+
+                ui.horizontal(|ui| {
+                    modal_icon_badge(
+                        ui,
+                        Icon::Keyboard,
+                        style.badge_accent_bg,
+                        style.badge_accent_fg,
+                    );
+                    ui.add_space(12.0);
+                    ui.vertical(|ui| {
+                        modal_title(ui, &style, "快捷键速查");
+                        ui.add_space(4.0);
+                        modal_desc(ui, &style, "双栏浏览、标签页管理与文件操作快捷键一览");
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                        if modal_close_x_button(ui, &style).clicked() || enter_pressed {
+                            action = DialogAction::Cancel;
                         }
                     });
-                ui.add_space(6.0);
-                if ui.button("Close (Esc)").clicked() || enter_pressed {
-                    action = DialogAction::Cancel;
-                }
+                });
+                ui.add_space(14.0);
+                egui::ScrollArea::vertical()
+                    .id_salt("shortcuts_help_scroll")
+                    .max_height(380.0)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        let table_w = (ui.available_width() - 12.0).max(260.0);
+                        for (idx, (group, bindings)) in [
+                            (
+                                "导航与双栏",
+                                &[
+                                    ("Tab", "切换活动面板（左 / 右）"),
+                                    ("Up / Down / PgUp / PgDn / Home / End", "移动光标"),
+                                    ("Enter", "打开目录 / 归档 / 文件"),
+                                    ("Backspace", "返回上级目录 / 退出归档"),
+                                    ("Cmd/Ctrl + L", "编辑路径栏"),
+                                    ("Cmd/Ctrl + R", "刷新当前目录"),
+                                ][..],
+                            ),
+                            (
+                                "选择与标签页",
+                                &[
+                                    ("Space / Insert", "切换选中并下移"),
+                                    ("Cmd/Ctrl + A", "全选当前可见项目"),
+                                    ("Cmd/Ctrl + T / W", "新建 / 关闭标签页"),
+                                    ("Cmd/Ctrl + Tab", "下一个 / 上一个标签页"),
+                                    ("Cmd/Ctrl + G 或 /", "当前目录快速过滤"),
+                                ][..],
+                            ),
+                            (
+                                "文件操作与工具",
+                                &[
+                                    ("F3 / Ctrl+Q", "切换右侧快速预览"),
+                                    ("F4", "使用系统默认程序打开"),
+                                    ("F5 / F6", "复制（或提取）/ 移动到对侧面板"),
+                                    ("F7", "新建文件夹"),
+                                    ("F2 / Shift+F6", "重命名项目"),
+                                    ("Cmd/Ctrl + M", "批量重命名工具（正则）"),
+                                    ("F8 / Delete", "移入系统废纸篓 / 回收站"),
+                                    ("Cmd/Ctrl + F", "全局递归查找面板"),
+                                ][..],
+                            ),
+                        ]
+                        .into_iter()
+                        .enumerate()
+                        {
+                            if idx > 0 {
+                                ui.add_space(12.0);
+                            }
+                            modal_section_title(ui, &style, group);
+                            ui.add_space(6.0);
+                            render_bordered_two_col_table(
+                                ui,
+                                table_w,
+                                248.0,
+                                26.0,
+                                ("快捷键", "功能说明"),
+                                bindings,
+                                border_color,
+                                header_fill,
+                                &style,
+                                true,
+                            );
+                        }
+                    });
             }
             ActiveModal::About => {
+                let is_dark = ctx.global_style().visuals.dark_mode;
+                let (border_color, header_fill) = modal_table_colors(is_dark);
+
                 ui.horizontal(|ui| {
                     if let Some(tex) = about_icon_texture(ctx) {
                         ui.add(
-                            egui::Image::new((tex.id(), egui::vec2(72.0, 72.0)))
+                            egui::Image::new((tex.id(), egui::vec2(68.0, 68.0)))
                                 .corner_radius(14.0),
                         );
                         ui.add_space(14.0);
                     }
                     ui.vertical(|ui| {
-                        ui.heading("Luna Commander");
-                        ui.horizontal(|ui| {
-                            ui.strong(format!("版本 v{}", env!("CARGO_PKG_VERSION")));
-                            ui.weak("·");
-                            ui.weak("Rust 2024 Edition");
-                        });
+                        ui.label(
+                            egui::RichText::new("Luna Commander")
+                                .size(18.0)
+                                .strong()
+                                .color(style.title_color),
+                        );
+                        ui.add_space(3.0);
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "版本 v{}  ·  Rust 2024 Edition",
+                                env!("CARGO_PKG_VERSION")
+                            ))
+                            .size(12.5)
+                            .color(style.description_color),
+                        );
                         ui.add_space(2.0);
-                        ui.weak("跨平台双栏文件管理器（macOS / Windows / Linux）");
+                        ui.label(
+                            egui::RichText::new("跨平台双栏文件管理器（macOS / Windows / Linux）")
+                                .size(12.5)
+                                .color(style.description_color),
+                        );
+                    });
+
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                        if modal_close_x_button(ui, &style).clicked() || enter_pressed {
+                            action = DialogAction::Cancel;
+                        }
                     });
                 });
 
-                ui.add_space(10.0);
-                ui.separator();
+                ui.add_space(14.0);
+                modal_section_title(ui, &style, "技术栈");
                 ui.add_space(6.0);
 
-                ui.strong("基本功能");
-                ui.add_space(4.0);
-                for feat in [
-                    "• 双栏对称浏览、独立多标签页、可折叠侧边导航栏与路径面包屑",
-                    "• 虚拟化高性能文件列表，支持 Cmd 多选、Shift 连选、快速过滤与多列排序",
-                    "• 非阻塞后台文件任务：复制 (F5)、跨卷移动 (F6)、新建 (F7)、正则批量重命名与回收站 (F8)",
-                    "• 内置右侧预览窗口（文本虚拟滚动、图片解码/缩放/1:1/拖拽）与系统默认程序查看 (F4)",
-                    "• Zip / Tar.gz 归档只读浏览与提取、后台递归搜索及实时目录监听自动刷新",
-                ] {
-                    ui.label(feat);
-                }
+                let rows = [
+                    ("语言与构建", "Pure Rust (2024 Edition) · Cargo"),
+                    ("UI 与渲染", "egui 0.36 · eframe 0.36 · egui_extras 0.36"),
+                    ("图标与字体", "lucide-icons 1.87 · Sarasa SC (Ui / Gothic)"),
+                    ("异步通信", "crossbeam-channel 0.5（后台 I/O 线程解耦）"),
+                    ("系统与监听", "notify 8 · trash 5 · directories 6"),
+                    ("图像与文本", "image 0.25 · regex 1.13"),
+                    ("归档处理", "zip 9.9 · flate2 1.1 · tar 0.4"),
+                    ("状态持久化", "serde 1.0 · serde_json 1.0"),
+                ];
+                render_bordered_two_col_table(
+                    ui,
+                    ui.available_width(),
+                    112.0,
+                    26.0,
+                    ("模块", "技术实现"),
+                    &rows,
+                    border_color,
+                    header_fill,
+                    &style,
+                    false,
+                );
 
-                ui.add_space(10.0);
-                ui.separator();
-                ui.add_space(6.0);
-
-                ui.strong("技术栈");
-                ui.add_space(4.0);
-                egui::Grid::new("about_tech_stack_grid")
-                    .num_columns(2)
-                    .spacing([14.0, 5.0])
-                    .show(ui, |ui| {
-                        for (category, stack) in [
-                            ("语言与构建", "Pure Rust (2024 Edition) · Cargo"),
-                            ("UI 与渲染", "egui 0.36 · eframe 0.36 · egui_extras 0.36"),
-                            ("图标与字体", "lucide-icons 1.87 · Sarasa SC (Ui / Gothic)"),
-                            ("异步通信", "crossbeam-channel 0.5（后台 I/O 线程解耦）"),
-                            ("系统与监听", "notify 8 · trash 5 · directories 6"),
-                            ("图像与文本", "image 0.25 · regex 1.13"),
-                            ("归档处理", "zip 9.9 · flate2 1.1 · tar 0.4"),
-                            ("状态持久化", "serde 1.0 · serde_json 1.0"),
-                        ] {
-                            ui.strong(category);
-                            ui.label(stack);
-                            ui.end_row();
-                        }
-                    });
-
-                ui.add_space(10.0);
-                ui.separator();
-                ui.add_space(6.0);
+                ui.add_space(14.0);
 
                 ui.horizontal(|ui| {
-                    ui.strong("在线更新 (GitHub Releases)");
+                    modal_section_title(ui, &style, "在线更新 (GitHub Releases)");
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let releases_url =
                             format!("https://github.com/{GITHUB_OWNER}/{GITHUB_REPO}/releases");
-                        if ui.link("打开发布页").clicked() {
+                        if ui
+                            .link(egui::RichText::new("打开发布页").size(12.5))
+                            .clicked()
+                        {
                             action = DialogAction::OpenUrl(releases_url);
                         }
                     });
                 });
-                ui.add_space(4.0);
+                ui.add_space(6.0);
                 ui.horizontal(|ui| {
-                    ui.label("镜像前缀 (可选):");
+                    ui.label(
+                        egui::RichText::new("镜像前缀 (可选):")
+                            .size(12.5)
+                            .color(style.description_color),
+                    );
                     ui.add_sized(
-                        [260.0, 24.0],
+                        [250.0, 26.0],
                         crate::ui::centered_singleline(update_mirror_input)
                             .hint_text("例如 https://ghfast.top/"),
                     );
@@ -872,7 +1065,7 @@ pub fn render_modal(
                         UpdateStatus::Checking | UpdateStatus::Downloading { .. }
                     );
                     if ui
-                        .add_enabled(!is_busy, primary_confirm_button(ctx, "检查更新"))
+                        .add_enabled(!is_busy, modal_primary_button(&style, "检查更新"))
                         .clicked()
                     {
                         action = DialogAction::CheckForUpdates;
@@ -881,12 +1074,22 @@ pub fn render_modal(
                 ui.add_space(6.0);
                 match update_status {
                     UpdateStatus::Idle => {
-                        ui.weak("支持自动读取环境变量代理（HTTPS_PROXY / HTTP_PROXY）及可选镜像加速。");
+                        ui.label(
+                            egui::RichText::new(
+                                "支持自动读取环境变量代理（HTTPS_PROXY / HTTP_PROXY）及可选镜像加速。",
+                            )
+                            .size(12.0)
+                            .color(style.description_color),
+                        );
                     }
                     UpdateStatus::Checking => {
                         ui.horizontal(|ui| {
                             ui.spinner();
-                            ui.label("正在连接 GitHub 检查最新版本...");
+                            ui.label(
+                                egui::RichText::new("正在连接 GitHub 检查最新版本...")
+                                    .size(12.5)
+                                    .color(style.description_color),
+                            );
                         });
                     }
                     UpdateStatus::UpToDate { checked_version } => {
@@ -904,15 +1107,19 @@ pub fn render_modal(
                             let preview: String =
                                 info.notes.trim().lines().take(3).collect::<Vec<_>>().join("\n");
                             ui.add_space(2.0);
-                            ui.weak(preview);
+                            ui.label(
+                                egui::RichText::new(preview)
+                                    .size(12.0)
+                                    .color(style.description_color),
+                            );
                         }
-                        ui.add_space(4.0);
+                        ui.add_space(6.0);
                         ui.horizontal(|ui| {
                             if let Some(asset) = &info.asset {
                                 let size_text = format_bytes(asset.size);
                                 if ui
-                                    .add(primary_confirm_button(
-                                        ctx,
+                                    .add(modal_primary_button(
+                                        &style,
                                         &format!("下载安装包 ({size_text})"),
                                     ))
                                     .clicked()
@@ -923,9 +1130,19 @@ pub fn render_modal(
                                     };
                                 }
                             } else {
-                                ui.weak("未匹配到当前平台的预编译安装包，请前往发布页手动下载。");
+                                ui.label(
+                                    egui::RichText::new(
+                                        "未匹配到当前平台的预编译安装包，请前往发布页手动下载。",
+                                    )
+                                    .size(12.0)
+                                    .color(style.description_color),
+                                );
                             }
-                            if ui.button("浏览器打开该版本").clicked() {
+                            ui.add_space(8.0);
+                            if ui
+                                .add(modal_secondary_button(&style, "浏览器打开该版本"))
+                                .clicked()
+                            {
                                 action = DialogAction::OpenUrl(info.html_url.clone());
                             }
                         });
@@ -949,7 +1166,8 @@ pub fn render_modal(
                                     .desired_width(340.0)
                                     .text(label),
                             );
-                            if ui.button("取消").clicked() {
+                            ui.add_space(8.0);
+                            if ui.add(modal_secondary_button(&style, "取消")).clicked() {
                                 action = DialogAction::CancelUpdateDownload;
                             }
                         });
@@ -959,9 +1177,9 @@ pub fn render_modal(
                             Color32::from_rgb(46, 160, 67),
                             format!("下载完成：{}", path.display()),
                         );
-                        ui.add_space(4.0);
+                        ui.add_space(6.0);
                         if ui
-                            .add(primary_confirm_button(ctx, "打开下载目录 / 安装包"))
+                            .add(modal_primary_button(&style, "打开下载目录 / 安装包"))
                             .clicked()
                         {
                             action = DialogAction::RevealDownloadedUpdate(path.clone());
@@ -969,34 +1187,304 @@ pub fn render_modal(
                     }
                     UpdateStatus::Error(err) => {
                         ui.colored_label(Color32::from_rgb(220, 75, 75), format!("更新失败：{err}"));
-                        ui.weak("可尝试设置 HTTPS_PROXY 环境变量、填写镜像前缀，或点击右上角“打开发布页”手动下载。");
+                        ui.label(
+                            egui::RichText::new(
+                                "可尝试设置 HTTPS_PROXY 环境变量、填写镜像前缀，或点击右上角“打开发布页”手动下载。",
+                            )
+                            .size(12.0)
+                            .color(style.description_color),
+                        );
                     }
                 }
-
-                ui.add_space(12.0);
-                ui.separator();
-                ui.add_space(6.0);
-
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button("关闭 (Esc)").clicked() || enter_pressed {
-                        action = DialogAction::Cancel;
-                    }
-                });
             }
         });
 
     action
 }
 
-fn primary_confirm_button(ctx: &egui::Context, label: &str) -> egui::Button<'static> {
+fn active_modal_style(ctx: &egui::Context) -> ModalStyle {
     let mode = if ctx.global_style().visuals.dark_mode {
         ThemeMode::Dark
     } else {
         ThemeMode::Light
     };
-    let pal = palette_with_accent(mode, current_accent_color(ctx));
-    egui::Button::new(egui::RichText::new(label).color(pal.accent_on_primary))
-        .fill(pal.accent_primary)
+    modal_style(mode, current_accent_color(ctx))
+}
+
+/// Renders a macOS NSAlert/Sheet-style centered modal card with backdrop scrim.
+fn show_macos_modal(
+    ctx: &egui::Context,
+    style: &ModalStyle,
+    width: f32,
+    add_contents: impl FnOnce(&mut egui::Ui),
+) {
+    let screen_rect = ctx.content_rect();
+    egui::Area::new(egui::Id::new("luna_modal_backdrop"))
+        .order(egui::Order::Middle)
+        .fixed_pos(screen_rect.min)
+        .show(ctx, |ui| {
+            ui.allocate_rect(screen_rect, egui::Sense::click());
+            ui.painter()
+                .rect_filled(screen_rect, 0.0, style.backdrop_scrim);
+        });
+
+    let frame = egui::Frame::window(&ctx.global_style())
+        .fill(style.card_bg)
+        .stroke(style.card_stroke)
+        .corner_radius(CornerRadius::same(style.card_corner_radius))
+        .inner_margin(style.card_padding)
+        .shadow(style.card_shadow);
+
+    egui::Window::new("luna_modal")
+        .id(egui::Id::new("luna_active_modal_window"))
+        .order(egui::Order::Foreground)
+        .title_bar(false)
+        .collapsible(false)
+        .resizable(false)
+        .auto_sized()
+        .anchor(egui::Align2::CENTER_CENTER, [0.0, -16.0])
+        .frame(frame)
+        .show(ctx, |ui| {
+            ui.set_width(width);
+            let ui_style = ui.style_mut();
+            ui_style.spacing.button_padding = style.button_padding;
+            ui_style.visuals.widgets.inactive.corner_radius =
+                CornerRadius::same(style.button_corner_radius);
+            ui_style.visuals.widgets.inactive.weak_bg_fill = style.secondary_fill;
+            ui_style.visuals.widgets.inactive.bg_stroke = style.secondary_stroke;
+            ui_style.visuals.widgets.inactive.expansion = 0.0;
+            ui_style.visuals.widgets.hovered.corner_radius =
+                CornerRadius::same(style.button_corner_radius);
+            ui_style.visuals.widgets.hovered.weak_bg_fill = style.secondary_hover_fill;
+            ui_style.visuals.widgets.hovered.bg_stroke = style.secondary_stroke;
+            ui_style.visuals.widgets.hovered.expansion = 0.0;
+            ui_style.visuals.widgets.active.corner_radius =
+                CornerRadius::same(style.button_corner_radius);
+            ui_style.visuals.widgets.active.bg_stroke = style.secondary_stroke;
+            ui_style.visuals.widgets.active.expansion = 0.0;
+            ui_style.visuals.extreme_bg_color = style.input_bg;
+            ui_style.visuals.selection.stroke = egui::Stroke::new(1.5, style.input_focus_stroke);
+            add_contents(ui);
+        });
+}
+
+fn modal_icon_badge(ui: &mut egui::Ui, icon: Icon, bg: Color32, fg: Color32) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(44.0, 44.0), egui::Sense::hover());
+    if ui.is_rect_visible(rect) {
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(10), bg);
+        let font_id = egui::FontId::new(22.0, lucide_family());
+        ui.painter().text(
+            rect.center(),
+            egui::Align2::CENTER_CENTER,
+            icon.unicode(),
+            font_id,
+            fg,
+        );
+    }
+}
+
+fn modal_title(ui: &mut egui::Ui, style: &ModalStyle, text: &str) {
+    ui.add(
+        egui::Label::new(
+            egui::RichText::new(text)
+                .size(16.0)
+                .strong()
+                .color(style.title_color),
+        )
+        .wrap(),
+    );
+}
+
+fn modal_desc(ui: &mut egui::Ui, style: &ModalStyle, text: &str) {
+    ui.add(
+        egui::Label::new(
+            egui::RichText::new(text)
+                .size(13.5)
+                .color(style.description_color),
+        )
+        .wrap(),
+    );
+}
+
+fn modal_primary_button(style: &ModalStyle, label: &str) -> egui::Button<'static> {
+    egui::Button::new(egui::RichText::new(label).color(style.primary_fg))
+        .fill(style.primary_fill)
+        .corner_radius(CornerRadius::same(style.button_corner_radius))
+        .min_size(egui::vec2(style.button_min_width, 28.0))
+}
+
+fn modal_destructive_button(style: &ModalStyle, label: &str) -> egui::Button<'static> {
+    egui::Button::new(egui::RichText::new(label).color(style.destructive_fg))
+        .fill(style.destructive_fill)
+        .corner_radius(CornerRadius::same(style.button_corner_radius))
+        .min_size(egui::vec2(style.button_min_width, 28.0))
+}
+
+fn modal_secondary_button(style: &ModalStyle, label: &str) -> egui::Button<'static> {
+    egui::Button::new(egui::RichText::new(label).color(style.secondary_fg))
+        .fill(style.secondary_fill)
+        .stroke(style.secondary_stroke)
+        .corner_radius(CornerRadius::same(style.button_corner_radius))
+        .min_size(egui::vec2(style.button_min_width, 28.0))
+}
+
+fn modal_button_row(ui: &mut egui::Ui, add_buttons: impl FnOnce(&mut egui::Ui)) {
+    ui.allocate_ui_with_layout(
+        egui::vec2(ui.available_width(), 28.0),
+        egui::Layout::right_to_left(egui::Align::Center),
+        add_buttons,
+    );
+}
+
+fn modal_section_title(ui: &mut egui::Ui, style: &ModalStyle, text: &str) {
+    ui.label(
+        egui::RichText::new(text)
+            .size(14.5)
+            .strong()
+            .color(style.title_color),
+    );
+}
+
+fn modal_table_colors(is_dark: bool) -> (Color32, Color32) {
+    if is_dark {
+        (Color32::from_white_alpha(26), Color32::from_white_alpha(10))
+    } else {
+        (Color32::from_black_alpha(24), Color32::from_black_alpha(8))
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_bordered_two_col_table(
+    ui: &mut egui::Ui,
+    table_width: f32,
+    col1_w: f32,
+    row_h: f32,
+    headers: (&str, &str),
+    rows: &[(&str, &str)],
+    border_color: Color32,
+    header_fill: Color32,
+    style: &ModalStyle,
+    col1_mono: bool,
+) {
+    let total_rows = rows.len() + 1;
+    let (table_rect, _) = ui.allocate_exact_size(
+        egui::vec2(table_width, row_h * total_rows as f32),
+        egui::Sense::hover(),
+    );
+    if !ui.is_rect_visible(table_rect) {
+        return;
+    }
+
+    let painter = ui.painter();
+    let stroke = egui::Stroke::new(1.0, border_color);
+    let header_rect =
+        egui::Rect::from_min_size(table_rect.min, egui::vec2(table_width, row_h));
+    painter.rect_filled(
+        header_rect,
+        CornerRadius {
+            nw: 6,
+            ne: 6,
+            sw: 0,
+            se: 0,
+        },
+        header_fill,
+    );
+    painter.rect_stroke(
+        table_rect,
+        CornerRadius::same(6),
+        stroke,
+        egui::StrokeKind::Inside,
+    );
+
+    let split_x = table_rect.left() + col1_w;
+    painter.vline(split_x, table_rect.y_range(), stroke);
+    for i in 1..total_rows {
+        let y = table_rect.top() + row_h * i as f32;
+        painter.hline(table_rect.x_range(), y, stroke);
+    }
+
+    let mut draw_cell = |row_idx: usize,
+                         col_idx: usize,
+                         text: &str,
+                         size: f32,
+                         bold: bool,
+                         mono: bool,
+                         color: Color32| {
+        let cell_rect = if col_idx == 0 {
+            egui::Rect::from_min_max(
+                egui::pos2(
+                    table_rect.left() + 10.0,
+                    table_rect.top() + row_h * row_idx as f32,
+                ),
+                egui::pos2(
+                    split_x - 8.0,
+                    table_rect.top() + row_h * (row_idx + 1) as f32,
+                ),
+            )
+        } else {
+            egui::Rect::from_min_max(
+                egui::pos2(
+                    split_x + 10.0,
+                    table_rect.top() + row_h * row_idx as f32,
+                ),
+                egui::pos2(
+                    table_rect.right() - 10.0,
+                    table_rect.top() + row_h * (row_idx + 1) as f32,
+                ),
+            )
+        };
+        let mut rt = egui::RichText::new(text).size(size).color(color);
+        if bold {
+            rt = rt.strong();
+        }
+        if mono {
+            rt = rt.monospace();
+        }
+        let mut child = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(cell_rect)
+                .layout(egui::Layout::left_to_right(egui::Align::Center)),
+        );
+        child.add(egui::Label::new(rt).truncate().selectable(false));
+    };
+
+    draw_cell(0, 0, headers.0, 12.5, true, false, style.title_color);
+    draw_cell(0, 1, headers.1, 12.5, true, false, style.title_color);
+    for (idx, (c1, c2)) in rows.iter().enumerate() {
+        draw_cell(idx + 1, 0, c1, 12.5, false, col1_mono, style.title_color);
+        draw_cell(idx + 1, 1, c2, 12.5, false, false, style.description_color);
+    }
+}
+
+fn modal_close_x_button(ui: &mut egui::Ui, style: &ModalStyle) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(26.0, 26.0), egui::Sense::click());
+    if ui.is_rect_visible(rect) {
+        let bg = if resp.is_pointer_button_down_on() {
+            style.secondary_hover_fill
+        } else if resp.hovered() {
+            style.secondary_fill
+        } else {
+            Color32::TRANSPARENT
+        };
+        if bg != Color32::TRANSPARENT {
+            ui.painter()
+                .rect_filled(rect, CornerRadius::same(6), bg);
+        }
+        let fg = if resp.hovered() {
+            style.title_color
+        } else {
+            style.description_color
+        };
+        ui.painter().text(
+            rect.center(),
+            egui::Align2::CENTER_CENTER,
+            Icon::X.unicode(),
+            egui::FontId::new(15.0, lucide_family()),
+            fg,
+        );
+    }
+    resp.on_hover_text("关闭 (Esc)")
 }
 
 fn surrender_current_focus(ctx: &egui::Context) {
@@ -1034,6 +1522,73 @@ mod tests {
             color_img.pixels.len(),
             color_img.size[0] * color_img.size[1]
         );
+    }
+
+    #[test]
+    fn load_app_icon_data_returns_valid_rgba_icon() {
+        let icon = load_app_icon_data().expect("bundled app icon should produce IconData");
+        assert_eq!(icon.width, 512);
+        assert_eq!(icon.height, 512);
+        assert_eq!(icon.rgba.len(), (icon.width * icon.height * 4) as usize);
+        // Outer corners must be transparent (macOS HIG inset + rounded corners).
+        assert_eq!(icon.rgba[3], 0);
+        // Center pixel must be opaque.
+        let center_idx = (((icon.height / 2) * icon.width + (icon.width / 2)) * 4 + 3) as usize;
+        assert_eq!(icon.rgba[center_idx], 255);
+    }
+
+    #[test]
+    fn confirm_trash_modal_height_does_not_jitter_on_cancel_hover() {
+        let ctx = egui::Context::default();
+        crate::ui::fonts::setup_custom_fonts(&ctx);
+        let mut modal = ActiveModal::ConfirmTrash {
+            pane: PaneSide::Left,
+            tab_id: 1,
+            source_dir: PathBuf::from("/tmp"),
+            paths: vec![PathBuf::from("/tmp/LUNA苏州20261008")],
+        };
+
+        let mut rects = Vec::new();
+        let mut cancel_pos = None;
+        for frame in 0..8 {
+            let mut input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::pos2(0.0, 0.0),
+                    egui::vec2(1120.0, 720.0),
+                )),
+                ..Default::default()
+            };
+            if frame >= 3
+                && let Some(pos) = cancel_pos
+            {
+                input.events.push(egui::Event::PointerMoved(pos));
+            }
+            let mut out = ctx.run_ui(input, |ui| {
+                crate::ui::theme::apply_theme(
+                    ui.ctx(),
+                    ThemeMode::Dark,
+                    crate::state::persist::AccentColor::LunaPurple,
+                );
+                let _ = render_modal(ui.ctx(), &mut modal, &UpdateStatus::Idle, &mut String::new());
+            });
+            out.textures_delta.clear();
+            let win_rect = ctx.memory(|m| {
+                m.area_rect(egui::Id::new("luna_active_modal_window"))
+            });
+            if let Some(r) = win_rect {
+                // Cancel button sits left of the destructive button (~166px from right edge).
+                cancel_pos = Some(egui::pos2(r.right() - 166.0, r.bottom() - 34.0));
+                rects.push((frame, r.min.y, r.max.y, r.height()));
+            }
+        }
+        assert!(rects.len() >= 4);
+        let stable_h = rects[2].3;
+        for (frame, _min_y, _max_y, h) in &rects[2..] {
+            assert!(
+                (*h - stable_h).abs() < 0.01,
+                "frame {frame} height {h} != {stable_h}; rects={rects:?}"
+            );
+        }
     }
 
     #[test]

@@ -6,8 +6,8 @@ A fast, keyboard-first, **Total Commander–inspired dual-pane cross-platform fi
 
 ## Key Features
 
-- **Dual-Pane & Multi-Tab Browsing**: Symmetric Left/Right panes with independent tabs (`Cmd/Ctrl+T`, `Cmd/Ctrl+W`), history navigation, clickable breadcrumbs, collapsible left navigation sidebar, and one-click pane swap.
-- **Virtualized High-Performance File Table**: Powered by `egui_extras::TableBuilder` with virtualized row rendering, adjustable file list font size (`11px–24px`), dynamic column auto-fit, multi-column sorting (`Name`, `Size`, `Modified`), and instant quick filtering (`Cmd/Ctrl+G` or `/`).
+- **Dual-Pane & Multi-Tab Browsing**: Symmetric Left/Right panes with independent tabs (`Cmd/Ctrl+T`, `Cmd/Ctrl+W`), Total Commander–style **Tab Locking** (`Locked` & `Locked, Directory Changes Allowed` via tab right-click menu with left lock badge), history navigation, rounded breadcrumb bar with hover highlights, collapsible left navigation sidebar, and one-click pane swap.
+- **Virtualized High-Performance File Table**: Powered by `egui_extras::TableBuilder` with virtualized row rendering, adjustable file list font size (`11px–24px`), dynamic column auto-fit, multi-column sorting (`Name`, locked-width `Ext`, `Size`, `Modified`), full-height alternating zebra rows, and instant quick filtering (`Cmd/Ctrl+G` or `/`).
 - **Keyboard & Mouse Selection**:
   - `Tab` to switch active pane, `Enter` to open directory/archive/file, `Backspace` for parent directory.
   - `Space` / `Insert` to toggle selection and advance, `Cmd/Ctrl + Click` for multi-select toggle, `Shift + Click` for range selection, and `Cmd/Ctrl + A` to select all visible entries.
@@ -21,10 +21,11 @@ A fast, keyboard-first, **Total Commander–inspired dual-pane cross-platform fi
 - **Archive Browsing & Recursive Search**:
   - Read-only browsing and extraction for `.zip` and `.tar.gz` archives (with Zip-Slip traversal protection).
   - Background recursive search (`Cmd/Ctrl+F`) with wildcard/regex matching and jump-to-result.
-- **Live Filesystem Watch, Themes & Typography**:
+- **Live Filesystem Watch, Themes, Updater & Typography**:
   - Debounced filesystem watcher (`notify`) for automatic directory refresh.
-  - Light and Dark themes with persistent workspace preferences (`serde_json`, atomic writes).
-  - Bundled `SarasaUiSC-Regular` & `SarasaGothicSC-Regular` CJK fonts plus `lucide-icons` vector iconography.
+  - Light and Dark themes with **System Blue** & **Luna Purple** accent colors, persistent workspace preferences (`serde_json`, atomic writes), and macOS `NSAlert`-style modal dialogs.
+  - Built-in **GitHub Releases Online Updater** (`Help -> Check for Updates` / `About` dialog) with REST API + redirect fallback, `HTTPS_PROXY`/`HTTP_PROXY` support, optional mirror prefix, and atomic `.part` download.
+  - Bundled `SarasaUiSC-Regular` & `SarasaGothicSC-Regular` CJK fonts, `lucide-icons` vector iconography, and macOS HIG squircle runtime & bundle app icon.
 
 ---
 
@@ -63,6 +64,7 @@ A fast, keyboard-first, **Total Commander–inspired dual-pane cross-platform fi
 - **Icons & Fonts**: `lucide-icons 1.87` · Embedded `SarasaUiSC-Regular` & `SarasaGothicSC-Regular`
 - **Concurrency**: `crossbeam-channel 0.5` (strictly decoupled UI & background I/O workers)
 - **Filesystem & OS**: `notify 8` · `trash 5` · `directories 6`
+- **Networking**: `ureq 2` (`rustls` + `webpki-roots`)
 - **Image, Text & Archives**: `image 0.25` · `regex 1.13` · `zip 9.9` · `flate2 1.1` · `tar 0.4`
 - **Persistence**: `serde 1.0` · `serde_json 1.0`
 
@@ -111,3 +113,24 @@ This builds the release binary, generates `AppIcon.icns` from `assets/Luna_Comma
 ### Releases
 
 Prebuilt **macOS (`.app`)** and **Windows (`x86_64`)** archives are built automatically via GitHub Actions (`.github/workflows/release.yml`) on tagged releases (`v*`).
+
+---
+
+## Changelog
+
+### v0.1.6
+- **Added**:
+  - Locked-width `Ext` (extension) column between `Name` and `Size` with sorting support (`SortColumn::Extension`).
+  - Total Commander–style tab locking (`Locked` & `LockedAllowChange`) via tab context menu, left-side lock icon, and persistence.
+  - macOS `NSAlert`-style modal dialogs (`show_macos_modal`) with backdrop scrim (`Order::Middle` / `Order::Foreground`), semantic icon badges, and full Chinese localization.
+  - Standard thin-bordered tables in `About` and `Shortcuts Help` modals with top-right `X` close buttons.
+  - macOS HIG squircle runtime Dock/taskbar icon (`ViewportBuilder::with_icon`) and `AppIcon.icns` masking in `package_macos_app.sh`.
+- **Changed**:
+  - Top menu bar spacing, `6px` rounded pill highlight, and horizontal padding.
+  - Toolbar icon/label vertical centering using glyph `mesh_bounds` alignment.
+  - Pane breadcrumb bar separated from left action buttons inside a `24px` rounded container with hover frame highlights.
+  - Bottom function key bar (`F3`–`F8`) margins & spacing, sidebar utility button hover highlights, and sidebar scrollbar right-edge alignment.
+  - Search panel spacing, `Esc` closing across all focus states, and full-path hover tooltip on the maximized `Name` column.
+- **Removed**:
+  - Redundant `Path` column and duplicate elided-name tooltip in the search results table.
+  - Basic features summary block and bottom-right close buttons in `About` and `Shortcuts Help` modals (replaced by top-right `X` close button).

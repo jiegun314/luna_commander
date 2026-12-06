@@ -53,15 +53,16 @@ pub fn collect_shortcuts(
         return vec![ShortcutAction::OpenSearch];
     }
 
+    if search_open && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+        ctx.memory_mut(|m| {
+            if let Some(id) = m.focused() {
+                m.surrender_focus(id);
+            }
+        });
+        return vec![ShortcutAction::CloseSearch];
+    }
+
     if ctx.egui_wants_keyboard_input() {
-        if search_open && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
-            ctx.memory_mut(|m| {
-                if let Some(id) = m.focused() {
-                    m.surrender_focus(id);
-                }
-            });
-            return vec![ShortcutAction::CloseSearch];
-        }
         return Vec::new();
     }
 
@@ -80,9 +81,6 @@ pub fn collect_shortcuts(
                 actions.push(ShortcutAction::SearchJump { opposite: true });
             } else if i.consume_key(Modifiers::NONE, Key::Enter) {
                 actions.push(ShortcutAction::SearchJump { opposite: false });
-            }
-            if i.consume_key(Modifiers::NONE, Key::Escape) {
-                actions.push(ShortcutAction::CloseSearch);
             }
         });
         return actions;
@@ -213,5 +211,17 @@ mod tests {
             assert_eq!(actions, vec![ShortcutAction::SwitchPane]);
         });
         out.textures_delta.clear();
+    }
+
+    #[test]
+    fn collect_shortcuts_closes_search_on_esc_regardless_of_results_focus() {
+        let ctx = egui::Context::default();
+        for results_focused in [false, true] {
+            let mut out = ctx.run_ui(key_press_input(Key::Escape), |ui| {
+                let actions = collect_shortcuts(ui.ctx(), false, true, results_focused);
+                assert_eq!(actions, vec![ShortcutAction::CloseSearch]);
+            });
+            out.textures_delta.clear();
+        }
     }
 }

@@ -23,29 +23,34 @@ pub fn configure_top_menu_bar_style_with_accent(
     accent: AccentColor,
 ) {
     let pal = palette_with_accent(theme_mode, accent);
-    style.spacing.button_padding = egui::vec2(8.0, 3.0);
-    style.spacing.item_spacing = egui::vec2(4.0, 4.0);
+    style.spacing.button_padding = egui::vec2(12.0, 4.0);
+    style.spacing.item_spacing = egui::vec2(10.0, 4.0);
 
+    let radius = CornerRadius::same(6);
     let widgets = &mut style.visuals.widgets;
     widgets.inactive.bg_fill = Color32::TRANSPARENT;
     widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
     widgets.inactive.bg_stroke = Stroke::NONE;
-    widgets.inactive.corner_radius = CornerRadius::same(5);
+    widgets.inactive.corner_radius = radius;
+    widgets.inactive.expansion = 0.0;
 
     widgets.hovered.bg_fill = pal.ghost_btn_hover_bg;
     widgets.hovered.weak_bg_fill = pal.ghost_btn_hover_bg;
     widgets.hovered.bg_stroke = Stroke::NONE;
-    widgets.hovered.corner_radius = CornerRadius::same(5);
+    widgets.hovered.corner_radius = radius;
+    widgets.hovered.expansion = 0.0;
 
     widgets.active.bg_fill = pal.ghost_btn_active_bg;
     widgets.active.weak_bg_fill = pal.ghost_btn_active_bg;
     widgets.active.bg_stroke = Stroke::NONE;
-    widgets.active.corner_radius = CornerRadius::same(5);
+    widgets.active.corner_radius = radius;
+    widgets.active.expansion = 0.0;
 
-    widgets.open.bg_fill = pal.ghost_btn_toggled_bg;
-    widgets.open.weak_bg_fill = pal.ghost_btn_toggled_bg;
-    widgets.open.bg_stroke = Stroke::new(1.0, pal.ghost_btn_toggled_stroke);
-    widgets.open.corner_radius = CornerRadius::same(5);
+    widgets.open.bg_fill = pal.ghost_btn_active_bg;
+    widgets.open.weak_bg_fill = pal.ghost_btn_active_bg;
+    widgets.open.bg_stroke = Stroke::NONE;
+    widgets.open.corner_radius = radius;
+    widgets.open.expansion = 0.0;
 }
 
 /// Renders the Total Commander-style top Main Menu Bar (`main_menu_bar`).
@@ -316,6 +321,7 @@ pub fn render_main_menu_bar(
                 ui.separator();
                 for (col, name) in [
                     (SortColumn::Name, "按名称排序"),
+                    (SortColumn::Extension, "按扩展名排序"),
                     (SortColumn::Size, "按大小排序"),
                     (SortColumn::Modified, "按修改时间排序"),
                 ] {
@@ -806,19 +812,24 @@ mod tests {
             let mut style = egui::Style::default();
             configure_top_menu_bar_style(&mut style, mode);
 
-            assert_eq!(style.spacing.button_padding, egui::vec2(8.0, 3.0));
-            assert_eq!(style.spacing.item_spacing, egui::vec2(4.0, 4.0));
+            assert_eq!(style.spacing.button_padding, egui::vec2(12.0, 4.0));
+            assert_eq!(style.spacing.item_spacing, egui::vec2(10.0, 4.0));
 
             let w = &style.visuals.widgets;
             assert_eq!(w.inactive.bg_fill, Color32::TRANSPARENT);
             assert_eq!(w.inactive.weak_bg_fill, Color32::TRANSPARENT);
             assert_eq!(w.inactive.bg_stroke, Stroke::NONE);
+            assert_eq!(w.inactive.corner_radius, CornerRadius::same(6));
+            assert_eq!(w.inactive.expansion, 0.0);
 
             assert_ne!(w.hovered.bg_fill, Color32::TRANSPARENT);
             assert_eq!(w.hovered.bg_stroke, Stroke::NONE);
+            assert_eq!(w.hovered.corner_radius, CornerRadius::same(6));
+            assert_eq!(w.hovered.expansion, 0.0);
 
             assert_ne!(w.active.bg_fill, Color32::TRANSPARENT);
             assert_ne!(w.open.bg_fill, Color32::TRANSPARENT);
+            assert_eq!(w.open.corner_radius, CornerRadius::same(6));
         }
     }
 }

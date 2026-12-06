@@ -159,6 +159,17 @@ where
     Ok(entries)
 }
 
+/// Extracts the display/sort extension for a file entry (empty for directories or dotfiles without an extra dot).
+pub fn entry_extension(entry: &DirEntryInfo) -> &str {
+    if entry.is_dir {
+        return "";
+    }
+    Path::new(&entry.name)
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .unwrap_or("")
+}
+
 /// Sorts directory entries with directories grouped before files.
 pub fn sort_entries(entries: &mut [DirEntryInfo], column: SortColumn, ascending: bool) {
     entries.sort_by(|a, b| {
@@ -171,6 +182,9 @@ pub fn sort_entries(entries: &mut [DirEntryInfo], column: SortColumn, ascending:
 
         let cmp = match column {
             SortColumn::Name => cmp_name(&a.name, &b.name),
+            SortColumn::Extension => {
+                cmp_name(entry_extension(a), entry_extension(b)).then_with(|| cmp_name(&a.name, &b.name))
+            }
             SortColumn::Size => a.size.cmp(&b.size).then_with(|| cmp_name(&a.name, &b.name)),
             SortColumn::Modified => a
                 .modified
@@ -339,5 +353,62 @@ mod tests {
         assert_eq!(focus_file, Some(deep_file));
 
         assert!(resolve_user_path_input("   ", Some(root.path())).is_err());
+    }
+
+    #[test]
+    fn entry_extension_and_extension_sort_handle_dirs_dotfiles_and_files() {
+        let dir = DirEntryInfo {
+            name: "folder.localized".to_string(),
+            path: PathBuf::from("/tmp/folder.localized"),
+            is_dir: true,
+            is_symlink: false,
+            is_hidden: false,
+            size: None,
+            modified: None,
+            metadata_error: None,
+        };
+        let dotfile = DirEntryInfo {
+            name: ".gitignore".to_string(),
+            path: PathBuf::from("/tmp/.gitignore"),
+            is_dir: false,
+            is_symlink: false,
+            is_hidden: true,
+            size: Some(10),
+            modified: None,
+            metadata_error: None,
+        };
+        let zip = DirEntryInfo {
+            name: "archive.zip".to_string(),
+            path: PathBuf::from("/tmp/archive.zip"),
+            is_dir: false,
+            is_symlink: false,
+            is_hidden: false,
+            size: Some(200),
+            modified: None,
+            metadata_error: None,
+        };
+        let mov = DirEntryInfo {
+            name: "clip.MOV".to_string(),
+            path: PathBuf::from("/tmp/clip.MOV"),
+            is_dir: false,
+            is_symlink: false,
+            is_hidden: false,
+            size: Some(300),
+            modified: None,
+            metadata_error: None,
+        };
+
+        assert_eq!(entry_extension(&dir), "");
+        assert_eq!(entry_extension(&dotfile), "");
+        assert_eq!(entry_extension(&zip), "zip");
+        assert_eq!(entry_extension(&mov), "MOV");
+
+        let mut entries = vec![zip, dir, mov, dotfile];
+        sort_entries(&mut entries, SortColumn::Extension, true);
+        let names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(
+            names,
+            vec!["folder.localized", ".gitignore", "clip.MOV", "archive.zip"]
+        );
     }
 }

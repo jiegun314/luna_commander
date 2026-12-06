@@ -104,7 +104,56 @@ if [[ -n "${RAW_ICON_SRC}" ]]; then
     mkdir -p "${ICONSET_DIR}"
 
     echo "==> Generating AppIcon.icns from '${RAW_ICON_SRC}'..."
-    sips -s format png "${RAW_ICON_SRC}" --out "${BASE_PNG}" >/dev/null
+    if command -v swift >/dev/null 2>&1; then
+        swift - "${RAW_ICON_SRC}" "${BASE_PNG}" <<'SWIFT'
+import AppKit
+import Foundation
+
+let args = CommandLine.arguments
+let srcPath = args[1]
+let dstPath = args[2]
+
+guard let srcImage = NSImage(contentsOfFile: srcPath) else {
+    fputs("Failed to load icon image: \(srcPath)\n", stderr)
+    exit(1)
+}
+
+let canvasSize = 1024
+let rep = NSBitmapImageRep(
+    bitmapDataPlanes: nil,
+    pixelsWide: canvasSize,
+    pixelsHigh: canvasSize,
+    bitsPerSample: 8,
+    samplesPerPixel: 4,
+    hasAlpha: true,
+    isPlanar: false,
+    colorSpaceName: .deviceRGB,
+    bytesPerRow: 0,
+    bitsPerPixel: 0
+)!
+rep.size = NSSize(width: canvasSize, height: canvasSize)
+
+NSGraphicsContext.saveGraphicsState()
+NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+NSColor.clear.setFill()
+NSRect(x: 0, y: 0, width: canvasSize, height: canvasSize).fill()
+
+// macOS Big Sur+ HIG: 824x824 body centered on 1024x1024 canvas, ~185px corner radius.
+let bodyRect = NSRect(x: 100, y: 100, width: 824, height: 824)
+let clipPath = NSBezierPath(roundedRect: bodyRect, xRadius: 185, yRadius: 185)
+clipPath.addClip()
+srcImage.draw(in: bodyRect, from: .zero, operation: .sourceOver, fraction: 1.0)
+NSGraphicsContext.restoreGraphicsState()
+
+guard let pngData = rep.representation(using: .png, properties: [:]) else {
+    fputs("Failed to encode PNG\n", stderr)
+    exit(1)
+}
+try pngData.write(to: URL(fileURLWithPath: dstPath))
+SWIFT
+    else
+        sips -s format png "${RAW_ICON_SRC}" --out "${BASE_PNG}" >/dev/null
+    fi
     for size in 16 32 128 256 512; do
         sips -z "${size}" "${size}" "${BASE_PNG}" --out "${ICONSET_DIR}/icon_${size}x${size}.png" >/dev/null
         size2x=$((size * 2))

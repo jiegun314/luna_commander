@@ -21,6 +21,7 @@ pub struct SearchParams {
 pub struct SearchResultItem {
     pub name: String,
     pub path: PathBuf,
+    #[allow(dead_code)]
     pub relative_path: String,
     pub is_dir: bool,
     pub size: Option<u64>,

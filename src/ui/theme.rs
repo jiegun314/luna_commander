@@ -191,6 +191,118 @@ pub fn current_accent_color(ctx: &egui::Context) -> AccentColor {
         .unwrap_or_default()
 }
 
+/// Visual tokens for macOS-native (`NSAlert` / Sheet) modal dialogs.
+#[derive(Debug, Clone, Copy)]
+pub struct ModalStyle {
+    pub backdrop_scrim: Color32,
+    pub card_bg: Color32,
+    pub card_stroke: egui::Stroke,
+    pub card_corner_radius: u8,
+    pub card_padding: egui::Margin,
+    pub card_shadow: egui::Shadow,
+    pub button_corner_radius: u8,
+    pub button_padding: egui::Vec2,
+    pub button_min_width: f32,
+    pub primary_fill: Color32,
+    pub primary_fg: Color32,
+    pub destructive_fill: Color32,
+    pub destructive_fg: Color32,
+    pub secondary_fill: Color32,
+    pub secondary_hover_fill: Color32,
+    pub secondary_stroke: egui::Stroke,
+    pub secondary_fg: Color32,
+    pub title_color: Color32,
+    pub description_color: Color32,
+    pub badge_accent_bg: Color32,
+    pub badge_accent_fg: Color32,
+    pub badge_destructive_bg: Color32,
+    pub badge_destructive_fg: Color32,
+    pub input_bg: Color32,
+    pub input_focus_stroke: Color32,
+}
+
+/// Computes `ModalStyle` tokens for the active `(ThemeMode, AccentColor)`.
+pub fn modal_style(mode: ThemeMode, accent: AccentColor) -> ModalStyle {
+    let pal = palette_with_accent(mode, accent);
+    let [ar, ag, ab, _] = pal.accent_primary.to_array();
+    match mode {
+        ThemeMode::Dark => ModalStyle {
+            backdrop_scrim: Color32::from_black_alpha(120),
+            card_bg: Color32::from_rgb(38, 41, 49),
+            card_stroke: egui::Stroke::new(1.0, Color32::from_white_alpha(28)),
+            card_corner_radius: 12,
+            card_padding: egui::Margin {
+                left: 22,
+                right: 22,
+                top: 20,
+                bottom: 20,
+            },
+            card_shadow: egui::Shadow {
+                offset: [0, 12],
+                blur: 32,
+                spread: 2,
+                color: Color32::from_black_alpha(125),
+            },
+            button_corner_radius: 6,
+            button_padding: egui::vec2(14.0, 5.0),
+            button_min_width: 72.0,
+            primary_fill: pal.accent_primary,
+            primary_fg: pal.accent_on_primary,
+            destructive_fill: Color32::from_rgb(255, 69, 58),
+            destructive_fg: Color32::WHITE,
+            secondary_fill: Color32::from_white_alpha(18),
+            secondary_hover_fill: Color32::from_white_alpha(30),
+            secondary_stroke: egui::Stroke::new(1.0, Color32::from_white_alpha(26)),
+            secondary_fg: pal.text_primary,
+            title_color: pal.text_primary,
+            description_color: pal.text_secondary,
+            badge_accent_bg: Color32::from_rgba_unmultiplied(ar, ag, ab, 36),
+            badge_accent_fg: pal.accent_primary,
+            badge_destructive_bg: Color32::from_rgba_unmultiplied(255, 69, 58, 36),
+            badge_destructive_fg: Color32::from_rgb(255, 88, 78),
+            input_bg: Color32::from_rgb(28, 30, 36),
+            input_focus_stroke: pal.accent_primary,
+        },
+        ThemeMode::Light => ModalStyle {
+            backdrop_scrim: Color32::from_black_alpha(86),
+            card_bg: Color32::from_rgb(252, 253, 255),
+            card_stroke: egui::Stroke::new(1.0, Color32::from_black_alpha(26)),
+            card_corner_radius: 12,
+            card_padding: egui::Margin {
+                left: 22,
+                right: 22,
+                top: 20,
+                bottom: 20,
+            },
+            card_shadow: egui::Shadow {
+                offset: [0, 10],
+                blur: 28,
+                spread: 1,
+                color: Color32::from_black_alpha(64),
+            },
+            button_corner_radius: 6,
+            button_padding: egui::vec2(14.0, 5.0),
+            button_min_width: 72.0,
+            primary_fill: pal.accent_primary,
+            primary_fg: pal.accent_on_primary,
+            destructive_fill: Color32::from_rgb(255, 59, 48),
+            destructive_fg: Color32::WHITE,
+            secondary_fill: Color32::from_black_alpha(12),
+            secondary_hover_fill: Color32::from_black_alpha(22),
+            secondary_stroke: egui::Stroke::new(1.0, Color32::from_black_alpha(22)),
+            secondary_fg: pal.text_primary,
+            title_color: pal.text_primary,
+            description_color: pal.text_secondary,
+            badge_accent_bg: Color32::from_rgba_unmultiplied(ar, ag, ab, 28),
+            badge_accent_fg: pal.accent_primary,
+            badge_destructive_bg: Color32::from_rgba_unmultiplied(255, 59, 48, 28),
+            badge_destructive_fg: Color32::from_rgb(225, 45, 38),
+            input_bg: Color32::WHITE,
+            input_focus_stroke: pal.accent_primary,
+        },
+    }
+}
+
 /// Applies the selected `(ThemeMode, AccentColor)` visuals and harmonious spacing to `egui::Context`.
 pub fn apply_theme(ctx: &egui::Context, mode: ThemeMode, accent: AccentColor) {
     ctx.data_mut(|d| d.insert_temp(egui::Id::new("luna_accent_color"), accent));
@@ -285,6 +397,29 @@ mod tests {
                 assert_ne!(pal.accent_border, Color32::TRANSPARENT);
                 assert_ne!(pal.accent_on_primary, pal.accent_primary);
                 assert_ne!(pal.inactive_selection_fill, pal.cursor_bg);
+            }
+        }
+    }
+
+    #[test]
+    fn macos_modal_style_tokens_are_valid_and_non_transparent() {
+        for mode in [ThemeMode::Dark, ThemeMode::Light] {
+            for accent in [AccentColor::SystemBlue, AccentColor::LunaPurple] {
+                let s = modal_style(mode, accent);
+                assert_eq!(s.card_corner_radius, 12);
+                assert_eq!(s.button_corner_radius, 6);
+                assert_eq!(s.card_padding.left, 22);
+                assert_eq!(s.card_padding.right, 22);
+                assert_eq!(s.card_padding.top, 20);
+                assert_eq!(s.card_padding.bottom, 20);
+                assert!(s.button_min_width >= 72.0);
+                assert_ne!(s.backdrop_scrim, Color32::TRANSPARENT);
+                assert_ne!(s.card_bg, Color32::TRANSPARENT);
+                assert_ne!(s.primary_fill, Color32::TRANSPARENT);
+                assert_ne!(s.destructive_fill, Color32::TRANSPARENT);
+                assert_ne!(s.secondary_fill, Color32::TRANSPARENT);
+                assert_ne!(s.primary_fg, s.primary_fill);
+                assert_ne!(s.destructive_fg, s.destructive_fill);
             }
         }
     }
