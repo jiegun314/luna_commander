@@ -73,14 +73,33 @@ jobs:
     needs: [build-macos, build-windows]
     runs-on: ubuntu-latest
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
       - name: Download all artifacts
         uses: actions/download-artifact@v4
         with:
           path: artifacts
           merge-multiple: true
 
+      - name: Extract release notes from README.md
+        id: notes
+        shell: python3 {0}
+        run: |
+          import os, re, pathlib
+          tag = os.environ["GITHUB_REF_NAME"]
+          text = pathlib.Path("README.md").read_text(encoding="utf-8")
+          m = re.search(rf"^### {re.escape(tag)}\n(.*?)(?=^### |\Z)", text, re.M | re.S)
+          if m:
+              body = f"## Luna Commander {tag}\n\n" + m.group(1).strip() + "\n"
+              pathlib.Path("release_notes.md").write_text(body, encoding="utf-8")
+              print("has_notes=true")
+          else:
+              pathlib.Path("release_notes.md").write_text("", encoding="utf-8")
+
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           files: artifacts/*.zip
+          body_path: release_notes.md
           generate_release_notes: true
