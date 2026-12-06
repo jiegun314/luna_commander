@@ -1,6 +1,6 @@
 use crate::io::ops::validate_entry_name;
 use crate::io::rename::{build_rename_plan, RenameItemStatus, RenamePlan};
-use crate::io::updater::{GITHUB_OWNER, GITHUB_REPO};
+use crate::io::updater::{PreparedUpdate, GITHUB_OWNER, GITHUB_REPO};
 use crate::io::ConflictResolution;
 use crate::state::persist::ThemeMode;
 use crate::state::{ActiveModal, PaneSide, UpdateStatus};
@@ -144,6 +144,7 @@ pub enum DialogAction {
     CancelUpdateDownload,
     OpenUrl(String),
     RevealDownloadedUpdate(PathBuf),
+    RestartAndInstallUpdate(PreparedUpdate),
 }
 
 /// Renders the currently active modal dialog (if any) with live online update state.
@@ -1183,6 +1184,22 @@ pub fn render_modal(
                             .clicked()
                         {
                             action = DialogAction::RevealDownloadedUpdate(path.clone());
+                        }
+                    }
+                    UpdateStatus::ReadyToInstall(prepared) => {
+                        ui.colored_label(
+                            Color32::from_rgb(46, 160, 67),
+                            format!(
+                                "新版本 v{} 已静默下载就绪，重启即可完成更新。",
+                                prepared.version
+                            ),
+                        );
+                        ui.add_space(6.0);
+                        if ui
+                            .add(modal_primary_button(&style, "立即重启更新"))
+                            .clicked()
+                        {
+                            action = DialogAction::RestartAndInstallUpdate(prepared.clone());
                         }
                     }
                     UpdateStatus::Error(err) => {

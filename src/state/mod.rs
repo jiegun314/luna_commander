@@ -7,7 +7,7 @@ pub mod tasks;
 
 use crate::io::platform::{build_sidebar_sections, SidebarSections};
 use crate::io::rename::{RenameOptions, RenamePlan, RenameTarget};
-use crate::io::updater::ReleaseInfo;
+use crate::io::updater::{PreparedUpdate, ReleaseInfo};
 use crate::io::FileConflict;
 use pane::PaneState;
 use persist::{build_pane_from_persisted, ColumnWidths, PersistedAppState, Preferences};
@@ -126,6 +126,7 @@ pub enum UpdateStatus {
         total: Option<u64>,
     },
     Downloaded(PathBuf),
+    ReadyToInstall(PreparedUpdate),
     Error(String),
 }
 
@@ -148,6 +149,8 @@ pub struct AppState {
     pub update_status: UpdateStatus,
     pub update_mirror_input: String,
     pub update_cancel: Option<Arc<AtomicBool>>,
+    pub pending_silent_install: Option<PreparedUpdate>,
+    pub silent_update_started: bool,
     next_tab_id: u64,
 }
 
@@ -172,6 +175,8 @@ impl AppState {
             update_status: UpdateStatus::Idle,
             update_mirror_input: String::new(),
             update_cancel: None,
+            pending_silent_install: None,
+            silent_update_started: false,
             next_tab_id: 3,
         }
     }
@@ -199,6 +204,8 @@ impl AppState {
             update_status: UpdateStatus::Idle,
             update_mirror_input: String::new(),
             update_cancel: None,
+            pending_silent_install: None,
+            silent_update_started: false,
             next_tab_id,
         }
     }

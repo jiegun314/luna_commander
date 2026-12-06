@@ -398,6 +398,296 @@ where
     Ok(final_path)
 }
 
+/// A downloaded and extracted update payload ready to replace the current installation.
+#[derive(Debug, Clone)]
+pub struct PreparedUpdate {
+    pub version: String,
+    pub archive_path: PathBuf,
+    pub staged_payload: PathBuf,
+}
+
+/// Returns the cache directory used to store silent update downloads and extracted payloads.
+pub fn default_update_cache_dir() -> PathBuf {
+    if let Some(proj) = directories::ProjectDirs::from("com", "lunacommander", "LunaCommander") {
+        return proj.cache_dir().join("updates");
+    }
+    std::env::temp_dir().join("luna_commander_updates")
+}
+
+/// Checks whether `dir` is writable by creating and removing a temporary probe file.
+pub fn is_dir_writable(dir: &Path) -> bool {
+    let probe = dir.join(format!(".luna_write_probe_{}", std::process::id()));
+    match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&probe)
+    {
+        Ok(_) => {
+            let _ = std::fs::remove_file(&probe);
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+/// Safely extracts a `.zip` archive into `dest_dir`, blocking Zip-Slip traversal paths.
+pub fn extract_zip_safely(zip_path: &Path, dest_dir: &Path) -> Result<(), String> {
+    let file = std::fs::File::open(zip_path).map_err(|e| format!("无法打开更新压缩包: {e}"))?;
+    let mut archive =
+        zip::ZipArchive::new(file).map_err(|e| format!("无效的更新压缩包: {e}"))?;
+
+    if dest_dir.exists() {
+        let _ = std::fs::remove_dir_all(dest_dir);
+    }
+    std::fs::create_dir_all(dest_dir).map_err(|e| format!("创建暂存目录失败: {e}"))?;
+
+    for i in 0..archive.len() {
+        let mut entry = archive
+            .by_index(i)
+            .map_err(|e| format!("读取压缩包条目失败: {e}"))?;
+        let raw_name = entry
+            .name()
+            .map_err(|e| format!("读取压缩包路径失败: {e}"))?
+            .into_owned();
+        let rel = crate::io::archive::sanitize_archive_rel_path(&raw_name)?;
+        if rel.as_os_str().is_empty() {
+            continue;
+        }
+        let target = dest_dir.join(&rel);
+        if entry.is_dir() {
+            std::fs::create_dir_all(&target)
+                .map_err(|e| format!("创建目录失败 {}: {e}", target.display()))?;
+        } else {
+            if let Some(parent) = target.parent() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|e| format!("创建父目录失败 {}: {e}", parent.display()))?;
+            }
+            let mut out = std::fs::File::create(&target)
+                .map_err(|e| format!("写入解压文件失败 {}: {e}", target.display()))?;
+            std::io::copy(&mut entry, &mut out)
+                .map_err(|e| format!("解压文件失败 {}: {e}", target.display()))?;
+            #[cfg(unix)]
+            if let Some(mode) = entry.unix_mode() {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(&target, std::fs::Permissions::from_mode(mode));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Locates the extracted platform payload (`.app` on macOS, `.exe` on Windows).
+pub fn find_staged_payload(staged_dir: &Path, os: &str) -> Option<PathBuf> {
+    let entries = std::fs::read_dir(staged_dir).ok()?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().to_lowercase();
+        if os == "macos" && path.is_dir() && name.ends_with(".app") {
+            return Some(path);
+        }
+        if os == "windows" && path.is_file() && name.ends_with(".exe") {
+            return Some(path);
+        }
+    }
+    None
+}
+
+/// Checks for updates, downloads the platform `.zip`, and extracts it for silent installation.
+pub fn stage_silent_update(
+    mirror_prefix: Option<&str>,
+    cancel: &AtomicBool,
+) -> Result<Option<PreparedUpdate>, String> {
+    let Some(info) = check_for_updates(mirror_prefix)? else {
+        return Ok(None);
+    };
+    let Some(asset) = info.asset else {
+        return Ok(None);
+    };
+    if !asset.name.to_lowercase().ends_with(".zip") {
+        return Ok(None);
+    }
+
+    let version_dir = default_update_cache_dir().join(format!("v{}", info.version));
+    let archive_path = version_dir.join(&asset.name);
+    let staged_dir = version_dir.join("staged");
+
+    if !archive_path.is_file() {
+        download_release_asset(
+            &asset.download_url,
+            mirror_prefix,
+            &version_dir,
+            &asset.name,
+            cancel,
+            |_, _| {},
+        )?;
+    }
+
+    if cancel.load(Ordering::Relaxed) {
+        return Err("静默更新已取消".to_string());
+    }
+
+    let staged_payload = match find_staged_payload(&staged_dir, std::env::consts::OS) {
+        Some(existing) => existing,
+        None => {
+            extract_zip_safely(&archive_path, &staged_dir)?;
+            find_staged_payload(&staged_dir, std::env::consts::OS)
+                .ok_or_else(|| "更新包中未找到当前平台的可执行程序".to_string())?
+        }
+    };
+
+    Ok(Some(PreparedUpdate {
+        version: info.version,
+        archive_path,
+        staged_payload,
+    }))
+}
+
+/// Returns the writable installation target for self-replacement (`.app` on macOS, `.exe` on Windows),
+/// or `None` when running unbundled (`cargo run`) or in a read-only/translocated location.
+pub fn detect_install_target() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+
+    #[cfg(target_os = "macos")]
+    {
+        // Expected layout: .../Luna Commander.app/Contents/MacOS/tc-egui
+        let macos_dir = exe.parent()?;
+        let contents_dir = macos_dir.parent()?;
+        let app_dir = contents_dir.parent()?;
+        let is_app_bundle = macos_dir.file_name().is_some_and(|n| n == "MacOS")
+            && contents_dir.file_name().is_some_and(|n| n == "Contents")
+            && app_dir
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("app"));
+        if !is_app_bundle {
+            return None;
+        }
+        let app_str = app_dir.to_string_lossy();
+        if app_str.contains("/AppTranslocation/") {
+            return None;
+        }
+        let parent = app_dir.parent()?;
+        if !is_dir_writable(parent) {
+            return None;
+        }
+        Some(app_dir.to_path_buf())
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        let parent = exe.parent()?;
+        if !is_dir_writable(parent) {
+            return None;
+        }
+        Some(exe)
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let _ = exe;
+        None
+    }
+}
+
+/// Applies a staged update onto `target_path`, optionally relaunching the new version.
+pub fn apply_staged_update(
+    staged_payload: &Path,
+    target_path: &Path,
+    relaunch: bool,
+) -> Result<(), String> {
+    if !staged_payload.exists() {
+        return Err("暂存的更新文件不存在".to_string());
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let pid = std::process::id();
+        let staged_esc = shell_single_quote(&staged_payload.to_string_lossy());
+        let target_esc = shell_single_quote(&target_path.to_string_lossy());
+        let backup_esc = shell_single_quote(&format!("{}.update_bak", target_path.display()));
+        let relaunch_cmd = if relaunch {
+            format!("open -n {target_esc}")
+        } else {
+            String::new()
+        };
+        let script = format!(
+            "i=0; while kill -0 {pid} 2>/dev/null && [ $i -lt 150 ]; do sleep 0.1; i=$((i+1)); done; \
+             rm -rf {backup_esc}; \
+             if mv {target_esc} {backup_esc}; then \
+               if ditto {staged_esc} {target_esc}; then \
+                 rm -rf {backup_esc}; \
+                 xattr -dr com.apple.quarantine {target_esc} 2>/dev/null || true; \
+                 {relaunch_cmd}; \
+               else \
+                 mv {backup_esc} {target_esc} 2>/dev/null || true; \
+               fi; \
+             fi"
+        );
+        std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg(script)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .map_err(|e| format!("启动更新替换脚本失败: {e}"))?;
+        Ok(())
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        let old_path = PathBuf::from(format!("{}.old", target_path.display()));
+        let _ = std::fs::remove_file(&old_path);
+        std::fs::rename(target_path, &old_path)
+            .map_err(|e| format!("重命名旧版程序失败: {e}"))?;
+        if let Err(e) = std::fs::copy(staged_payload, target_path) {
+            let _ = std::fs::rename(&old_path, target_path);
+            return Err(format!("写入新版程序失败: {e}"));
+        }
+        if relaunch {
+            std::process::Command::new(target_path)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .map_err(|e| format!("重启新版程序失败: {e}"))?;
+        }
+        Ok(())
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let _ = (staged_payload, target_path, relaunch);
+        Err("当前平台暂不支持静默自更新".to_string())
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn shell_single_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+/// Cleans up leftover `.old` binaries on Windows and stale update cache folders on startup.
+pub fn cleanup_stale_update_artifacts() {
+    #[cfg(target_os = "windows")]
+    if let Ok(exe) = std::env::current_exe() {
+        let old_path = PathBuf::from(format!("{}.old", exe.display()));
+        if old_path.exists() {
+            let _ = std::fs::remove_file(old_path);
+        }
+    }
+
+    let cache_dir = default_update_cache_dir();
+    if let Ok(entries) = std::fs::read_dir(&cache_dir) {
+        let current_tag = format!("v{CURRENT_VERSION}");
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name == current_tag || name.starts_with("v") && parse_semver(&name) <= parse_semver(CURRENT_VERSION) {
+                let _ = std::fs::remove_dir_all(entry.path());
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -473,5 +763,39 @@ mod tests {
         let loc = "https://github.com/jiegun314/luna_commander/releases/tag/v0.3.1";
         assert_eq!(parse_redirect_location_tag(loc), Some("v0.3.1".to_string()));
         assert_eq!(parse_redirect_location_tag("https://github.com/other"), None);
+    }
+
+    #[test]
+    fn extract_zip_safely_extracts_valid_payload_and_blocks_zip_slip() {
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let zip_path = dir.path().join("update.zip");
+        {
+            let f = std::fs::File::create(&zip_path).unwrap();
+            let mut zw = zip::ZipWriter::new(f);
+            let opts = zip::write::SimpleFileOptions::default();
+            zw.add_directory("Luna Commander.app/Contents/MacOS/", opts)
+                .unwrap();
+            zw.start_file("Luna Commander.app/Contents/MacOS/tc-egui", opts)
+                .unwrap();
+            zw.write_all(b"binary").unwrap();
+            zw.finish().unwrap();
+        }
+        let staged = dir.path().join("staged");
+        extract_zip_safely(&zip_path, &staged).unwrap();
+        let found = find_staged_payload(&staged, "macos").unwrap();
+        assert!(found.ends_with("Luna Commander.app"));
+        assert!(found.join("Contents/MacOS/tc-egui").is_file());
+
+        // Malicious Zip-Slip entry must be rejected
+        let bad_zip = dir.path().join("bad.zip");
+        {
+            let f = std::fs::File::create(&bad_zip).unwrap();
+            let mut zw = zip::ZipWriter::new(f);
+            let opts = zip::write::SimpleFileOptions::default();
+            zw.start_file("../evil.exe", opts).unwrap();
+            zw.write_all(b"evil").unwrap();
+            zw.finish().unwrap();
+        }
+        assert!(extract_zip_safely(&bad_zip, &dir.path().join("bad_out")).is_err());
     }
 }

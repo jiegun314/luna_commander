@@ -118,6 +118,16 @@ Prebuilt **macOS (`.app`)** and **Windows (`x86_64`)** archives are built automa
 
 ## Changelog
 
+### v0.1.7
+- **Added**:
+  - Automatic silent background update pipeline (`auto_silent_update`, enabled by default) with startup release check, background ZIP download, safe ZIP extraction (`zip-slip` protection), staged app bundle / executable replacement script on macOS & Windows, and status toast / modal prompt (`立即重启应用` / `稍后`).
+  - `自动检查并静默下载更新` toggle in the `选项` (Options) menu and workspace persistence (`Preferences::auto_silent_update`).
+  - Customized macOS system Application Menu (`Luna Commander`) replacing `winit`'s default `tc-egui` English menu with Chinese items: `关于 Luna Commander`, `检查更新...`, `隐藏 Luna Commander` (`Cmd+H`), `隐藏其他应用` (`Cmd+Opt+H`), `全部显示`, and `退出 Luna Commander` (`Cmd+Q`).
+- **Changed**:
+  - Update check modal (`ActiveModal::UpdateStatus`) now supports `SilentDownloading`, `ReadyToRestart`, and one-click restart-to-apply states in addition to manual download fallback.
+- **Removed**:
+  - Default `winit` English `tc-egui` macOS application menu items (`About tc-egui`, `Hide tc-egui`, `Quit tc-egui`, etc.).
+
 ### v0.1.6
 - **Added**:
   - Locked-width `Ext` (extension) column between `Name` and `Size` with sorting support (`SortColumn::Extension`).

@@ -370,6 +370,15 @@ pub fn render_main_menu_bar(
                     ui,
                     state,
                     text_input_focused,
+                    AppAction::ToggleAutoSilentUpdate,
+                    "自动检查并静默下载更新",
+                    state.preferences.auto_silent_update,
+                    &mut triggered,
+                );
+                menu_check(
+                    ui,
+                    state,
+                    text_input_focused,
                     AppAction::ToggleTheme,
                     "深色主题 (Dark Mode)",
                     state.preferences.theme_mode == ThemeMode::Dark,

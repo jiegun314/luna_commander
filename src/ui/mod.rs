@@ -2,6 +2,7 @@ pub mod dialogs;
 pub mod fonts;
 pub mod function_bar;
 pub mod icons;
+pub mod macos_menu;
 pub mod menu_bar;
 pub mod pane_view;
 pub mod preview_panel;

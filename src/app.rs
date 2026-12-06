@@ -442,6 +442,16 @@ impl FileManagerApp {
                         Err(err) => UpdateStatus::Error(err),
                     };
                 }
+                IoEvent::SilentUpdateStaged { result } => {
+                    if let Ok(Some(prepared)) = result {
+                        if crate::io::updater::detect_install_target().is_some() {
+                            self.state.pending_silent_install = Some(prepared.clone());
+                            self.state.update_status = UpdateStatus::ReadyToInstall(prepared);
+                        } else {
+                            self.state.update_status = UpdateStatus::Downloaded(prepared.archive_path);
+                        }
+                    }
+                }
             }
         }
 
@@ -796,6 +806,11 @@ impl FileManagerApp {
                 self.state.preferences.confirm_trash = !self.state.preferences.confirm_trash;
                 self.mark_state_dirty();
             }
+            AppAction::ToggleAutoSilentUpdate => {
+                self.state.preferences.auto_silent_update =
+                    !self.state.preferences.auto_silent_update;
+                self.mark_state_dirty();
+            }
             AppAction::SaveWorkspaceNow => {
                 if let Some(ref dir) = self.config_dir {
                     let snapshot = snapshot_from_app_state(&self.state);
@@ -929,6 +944,29 @@ impl FileManagerApp {
             path,
         });
         self.mark_state_dirty();
+    }
+
+    fn restart_and_install_update(
+        &mut self,
+        prepared: crate::io::updater::PreparedUpdate,
+        ctx: &egui::Context,
+    ) {
+        let Some(target) = crate::io::updater::detect_install_target() else {
+            self.state.update_status = UpdateStatus::Downloaded(prepared.archive_path);
+            self.state.status_message =
+                Some("当前运行路径不支持直接自替换，请从“关于”窗口打开安装包。".to_string());
+            return;
+        };
+        match crate::io::updater::apply_staged_update(&prepared.staged_payload, &target, true) {
+            Ok(()) => {
+                self.state.pending_silent_install = None;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            Err(err) => {
+                self.state.update_status = UpdateStatus::Error(err.clone());
+                self.state.status_message = Some(format!("应用更新失败: {err}"));
+            }
+        }
     }
 
     fn close_tab(&mut self, side: PaneSide, index: usize) {
@@ -1323,6 +1361,31 @@ impl FileManagerApp {
 
 impl eframe::App for FileManagerApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if !cfg!(test) {
+            crate::ui::macos_menu::install_once(ctx);
+            if crate::ui::macos_menu::take_open_about() {
+                self.state.modal = Some(ActiveModal::About);
+            }
+            if crate::ui::macos_menu::take_check_updates() {
+                self.dispatch_app_action(AppAction::CheckForUpdates, false, ctx);
+            }
+        }
+        if !self.state.silent_update_started {
+            self.state.silent_update_started = true;
+            crate::io::updater::cleanup_stale_update_artifacts();
+            if self.state.preferences.auto_silent_update && !cfg!(test) {
+                let mirror = self.state.update_mirror_input.trim().to_string();
+                let mirror_prefix = if mirror.is_empty() {
+                    None
+                } else {
+                    Some(mirror)
+                };
+                self.worker.send(IoCommand::CheckAndStageSilentUpdate {
+                    mirror_prefix,
+                    cancel_flag: Arc::new(AtomicBool::new(false)),
+                });
+            }
+        }
         let size = ctx.content_rect().size();
         self.state.sync_window_size(size.x, size.y);
         self.drain_worker_events();
@@ -1337,6 +1400,11 @@ impl eframe::App for FileManagerApp {
         {
             let snapshot = snapshot_from_app_state(&self.state);
             let _ = save_state_to_dir(dir, &snapshot);
+        }
+        if let Some(prepared) = self.state.pending_silent_install.take()
+            && let Some(target) = crate::io::updater::detect_install_target()
+        {
+            let _ = crate::io::updater::apply_staged_update(&prepared.staged_payload, &target, false);
         }
     }
 
@@ -1519,36 +1587,44 @@ impl eframe::App for FileManagerApp {
                 }
             }
 
-            if let Some(msg) = self.state.status_message.clone() {
-                ui.horizontal(|ui| {
+            let mut restart_prepared = None;
+            ui.horizontal(|ui| {
+                if let Some(msg) = self.state.status_message.clone() {
                     ui.colored_label(egui::Color32::from_rgb(220, 100, 100), msg);
                     if ui.small_button("Dismiss").clicked() {
                         self.state.status_message = None;
                     }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let mut open = self.state.preview.is_open;
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let mut open = self.state.preview.is_open;
+                    if ui
+                        .toggle_value(&mut open, "Preview (F3)")
+                        .on_hover_text("Toggle Quick View / Preview panel (F3 / Ctrl+Q)")
+                        .changed()
+                    {
+                        self.state.preview.set_open(open);
+                    }
+                    if let UpdateStatus::ReadyToInstall(ref prepared) = self.state.update_status {
+                        ui.add_space(10.0);
                         if ui
-                            .toggle_value(&mut open, "Preview (F3)")
-                            .on_hover_text("Toggle Quick View / Preview panel (F3 / Ctrl+Q)")
-                            .changed()
+                            .small_button("立即重启更新")
+                            .on_hover_text(format!(
+                                "新版本 v{} 已静默下载就绪，点击重启并应用更新",
+                                prepared.version
+                            ))
+                            .clicked()
                         {
-                            self.state.preview.set_open(open);
+                            restart_prepared = Some(prepared.clone());
                         }
-                    });
+                        ui.colored_label(
+                            egui::Color32::from_rgb(46, 160, 67),
+                            format!("新版本 v{} 已就绪", prepared.version),
+                        );
+                    }
                 });
-            } else {
-                ui.horizontal(|ui| {
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let mut open = self.state.preview.is_open;
-                        if ui
-                            .toggle_value(&mut open, "Preview (F3)")
-                            .on_hover_text("Toggle Quick View / Preview panel (F3 / Ctrl+Q)")
-                            .changed()
-                        {
-                            self.state.preview.set_open(open);
-                        }
-                    });
-                });
+            });
+            if let Some(prepared) = restart_prepared {
+                self.restart_and_install_update(prepared, &ctx);
             }
 
             for action in pending_actions {
@@ -1746,6 +1822,9 @@ impl eframe::App for FileManagerApp {
                     self.state.modal = Some(modal);
                     let target = path.parent().map(PathBuf::from).unwrap_or(path);
                     self.worker.send(IoCommand::OpenFile { path: target });
+                }
+                DialogAction::RestartAndInstallUpdate(prepared) => {
+                    self.restart_and_install_update(prepared, ui.ctx());
                 }
             }
         }

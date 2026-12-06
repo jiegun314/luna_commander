@@ -183,6 +183,7 @@ pub struct Preferences {
     pub accent_color: AccentColor,
     pub sidebar_open: bool,
     pub file_list_font_size: f32,
+    pub auto_silent_update: bool,
 }
 
 impl Default for Preferences {
@@ -195,6 +196,7 @@ impl Default for Preferences {
             accent_color: AccentColor::SystemBlue,
             sidebar_open: true,
             file_list_font_size: DEFAULT_FILE_LIST_FONT_SIZE,
+            auto_silent_update: true,
         }
     }
 }
@@ -215,6 +217,7 @@ impl Preferences {
             accent_color: self.accent_color,
             sidebar_open: self.sidebar_open,
             file_list_font_size: font_size,
+            auto_silent_update: self.auto_silent_update,
         }
     }
 }
@@ -521,6 +524,7 @@ mod tests {
                 accent_color: AccentColor::LunaPurple,
                 sidebar_open: false,
                 file_list_font_size: 16.0,
+                auto_silent_update: false,
             },
         };
 

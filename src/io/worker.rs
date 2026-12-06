@@ -126,6 +126,21 @@ impl IoWorker {
                                 ctx.request_repaint();
                             });
                         }
+                        IoCommand::CheckAndStageSilentUpdate {
+                            mirror_prefix,
+                            cancel_flag,
+                        } => {
+                            let tx = worker_event_tx.clone();
+                            let ctx = worker_ctx.clone();
+                            std::thread::spawn(move || {
+                                let result = crate::io::updater::stage_silent_update(
+                                    mirror_prefix.as_deref(),
+                                    &cancel_flag,
+                                );
+                                let _ = tx.send(IoEvent::SilentUpdateStaged { result });
+                                ctx.request_repaint();
+                            });
+                        }
                         IoCommand::CreateDir {
                             pane,
                             tab_id,

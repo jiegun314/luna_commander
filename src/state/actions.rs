@@ -36,6 +36,7 @@ pub enum AppAction {
     DecreaseFileListFontSize,
     SortBy(SortColumn),
     ToggleConfirmTrash,
+    ToggleAutoSilentUpdate,
     SaveWorkspaceNow,
     ResetColumnWidths,
     CopySelectedPathsToClipboard,
@@ -112,6 +113,7 @@ pub fn can_execute_for_tab(
         | AppAction::ToggleSidebar
         | AppAction::SortBy(_)
         | AppAction::ToggleConfirmTrash
+        | AppAction::ToggleAutoSilentUpdate
         | AppAction::SaveWorkspaceNow
         | AppAction::ResetColumnWidths
         | AppAction::OpenShortcutsHelp

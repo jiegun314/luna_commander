@@ -14,7 +14,7 @@ use crate::io::ops::{TransferSummary, TrashSummary};
 use crate::io::preview::PreviewContent;
 use crate::io::rename::{BatchRenameSummary, RenamePlan};
 use crate::io::search::{SearchResultItem, SearchSummary};
-use crate::io::updater::ReleaseInfo;
+use crate::io::updater::{PreparedUpdate, ReleaseInfo};
 use crate::state::persist::PersistedAppState;
 use crate::state::PaneSide;
 use std::collections::HashSet;
@@ -93,6 +93,10 @@ pub enum IoCommand {
         url: String,
         file_name: String,
         dest_dir: PathBuf,
+        mirror_prefix: Option<String>,
+        cancel_flag: Arc<AtomicBool>,
+    },
+    CheckAndStageSilentUpdate {
         mirror_prefix: Option<String>,
         cancel_flag: Arc<AtomicBool>,
     },
@@ -283,5 +287,8 @@ pub enum IoEvent {
     },
     UpdateDownloadFinished {
         result: Result<PathBuf, String>,
+    },
+    SilentUpdateStaged {
+        result: Result<Option<PreparedUpdate>, String>,
     },
 }
