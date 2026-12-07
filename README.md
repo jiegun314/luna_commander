@@ -118,6 +118,13 @@ Prebuilt **macOS (`.app`)** and **Windows (`x86_64`)** archives are built automa
 
 ## Changelog
 
+### v0.1.8
+- **Added**:
+  - Multi-resolution Windows application icon (`packaging/windows/AppIcon.ico`, 16px–256px) generated from `assets/Luna_Commander_Icon.jpeg` with anti-aliased rounded corners.
+  - Windows resource embedding via `build.rs` and `winresource` (`[target.'cfg(windows)'.build-dependencies]`), embedding the app icon and `Luna Commander` product metadata into `Luna-Commander.exe`.
+- **Changed**:
+  - Configured `#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]` in `src/main.rs` so Windows release builds launch directly as a GUI application without opening a background console window.
+
 ### v0.1.7
 - **Added**:
   - Automatic silent background update pipeline (`auto_silent_update`, enabled by default) with startup release check, background ZIP download, safe ZIP extraction (`zip-slip` protection), staged app bundle / executable replacement script on macOS & Windows, and status toast / modal prompt (`立即重启应用` / `稍后`).
