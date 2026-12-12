@@ -14,11 +14,13 @@ use crate::state::persist::{
     MIN_FILE_LIST_FONT_SIZE,
 };
 use crate::state::tasks::TaskKind;
-use crate::state::{ActiveModal, AppState, PaneSide, UpdateStatus};
+use crate::state::{ActiveModal, AppState, DragDropState, PaneSide, UpdateStatus};
 use crate::ui::dialogs::{render_modal, DialogAction};
 use crate::ui::function_bar::render_function_key_bar;
 use crate::ui::menu_bar::{render_icon_toolbar, render_main_menu_bar};
-use crate::ui::pane_view::{format_bytes, render_pane, PaneRenderConfig, PaneViewAction};
+use crate::ui::pane_view::{
+    format_bytes, render_drag_overlay, render_pane, PaneRenderConfig, PaneViewAction,
+};
 use crate::ui::preview_panel::render_preview_panel;
 use crate::ui::search_panel::{parse_search_root, render_search_panel, SearchPanelAction};
 use crate::ui::shortcuts::{collect_shortcuts, ShortcutAction};
@@ -113,9 +115,11 @@ impl FileManagerApp {
                     tab_id,
                     path,
                     result,
+                    disk_free_bytes,
                 } => {
                     if let Some(tab) = self.state.pane_mut(pane).tab_by_id_mut(tab_id) {
                         tab.apply_loaded_entries(path, result);
+                        tab.disk_free_bytes = disk_free_bytes;
                     }
                 }
                 IoEvent::PathResolved {
@@ -1156,6 +1160,29 @@ impl FileManagerApp {
                 self.state.active_side = side;
                 self.dispatch_app_action(app_action, false, ctx);
             }
+            PaneViewAction::BeginDragCandidate {
+                side,
+                tab_id,
+                source_dir,
+                press_pos,
+                items,
+            } => {
+                self.state.drag_drop = Some(DragDropState {
+                    source_pane: side,
+                    source_tab_id: tab_id,
+                    source_dir,
+                    items,
+                    press_pos,
+                    active: false,
+                    started_at: None,
+                    hovered_target: None,
+                });
+            }
+            PaneViewAction::SetDropHover(target) => {
+                if let Some(drag) = &mut self.state.drag_drop {
+                    drag.hovered_target = Some(target);
+                }
+            }
         }
     }
 
@@ -1501,6 +1528,32 @@ impl eframe::App for FileManagerApp {
                         .archive_location
                         .is_some();
 
+                    let (pointer_down, pointer_pos, esc_pressed) = ctx.input(|i| {
+                        (
+                            i.pointer.primary_down(),
+                            i.pointer.interact_pos(),
+                            i.key_pressed(egui::Key::Escape),
+                        )
+                    });
+                    if modal_open || esc_pressed {
+                        self.state.drag_drop = None;
+                    } else if let Some(drag) = &mut self.state.drag_drop {
+                        if !drag.active
+                            && pointer_down
+                            && let Some(pos) = pointer_pos
+                        {
+                            let dx = pos.x - drag.press_pos[0];
+                            let dy = pos.y - drag.press_pos[1];
+                            if dx.hypot(dy) >= 6.0 {
+                                drag.active = true;
+                                drag.started_at = Some(std::time::Instant::now());
+                            }
+                        }
+                        if drag.active {
+                            drag.hovered_target = None;
+                        }
+                    }
+
                     ui.allocate_ui_with_layout(
                         egui::Vec2::new(pane_width, pane_height),
                         egui::Layout::top_down(egui::Align::Min),
@@ -1518,6 +1571,7 @@ impl eframe::App for FileManagerApp {
                                     theme_mode,
                                     accent_color,
                                     file_list_font_size,
+                                    drag_drop: self.state.drag_drop.as_ref(),
                                 },
                             ));
                         },
@@ -1542,6 +1596,7 @@ impl eframe::App for FileManagerApp {
                                     theme_mode,
                                     accent_color,
                                     file_list_font_size,
+                                    drag_drop: self.state.drag_drop.as_ref(),
                                 },
                             ));
                         },
@@ -1629,6 +1684,37 @@ impl eframe::App for FileManagerApp {
 
             for action in pending_actions {
                 self.handle_pane_action(action, &ctx);
+            }
+
+            let pointer_down = ctx.input(|i| i.pointer.primary_down());
+            if !pointer_down {
+                if let Some(drag) = self.state.drag_drop.take()
+                    && drag.active
+                    && let Some(target) = drag.hovered_target
+                {
+                    let sources: Vec<std::path::PathBuf> =
+                        drag.items.into_iter().map(|i| i.path).collect();
+                    if let Err(msg) = validate_transfer_paths(&sources, &target.dir, false) {
+                        self.state.status_message = Some(msg);
+                    } else {
+                        self.state.modal = Some(ActiveModal::ConfirmDropTransfer {
+                            source_pane: drag.source_pane,
+                            source_tab_id: drag.source_tab_id,
+                            source_dir: drag.source_dir,
+                            target_dir: target.dir,
+                            sources,
+                        });
+                    }
+                }
+            } else if let Some(drag) = &self.state.drag_drop
+                && drag.active
+            {
+                render_drag_overlay(
+                    &ctx,
+                    drag,
+                    self.state.preferences.theme_mode,
+                    self.state.preferences.accent_color,
+                );
             }
         });
 

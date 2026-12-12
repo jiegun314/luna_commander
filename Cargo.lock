@@ -3400,7 +3400,7 @@ dependencies = [
 
 [[package]]
 name = "tc-egui"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "crossbeam-channel",
  "directories",
@@ -3409,6 +3409,7 @@ dependencies = [
  "egui_extras",
  "flate2",
  "image",
+ "libc",
  "lucide-icons",
  "notify",
  "objc2 0.6.5",

@@ -195,6 +195,7 @@ pub enum IoEvent {
         tab_id: u64,
         path: PathBuf,
         result: Result<Vec<DirEntryInfo>, String>,
+        disk_free_bytes: Option<u64>,
     },
     PathResolved {
         pane: PaneSide,

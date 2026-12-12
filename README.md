@@ -118,6 +118,14 @@ Prebuilt **macOS (`.app`)** and **Windows (`x86_64`)** archives are built automa
 
 ## Changelog
 
+### v0.1.9
+- **Added**:
+  - Mouse drag-and-drop for single or multiple selected files/folders onto the opposite pane or any target folder row, with drop-target highlights, a multi-item gathering animation into a stacked cursor preview, and a release modal (`ActiveModal::ConfirmDropTransfer`) to choose **Copy**, **Move**, or **Cancel**.
+  - Total visible file size next to the item count in each pane's status footer, plus right-aligned available disk space (`磁盘可用: ...`) queried asynchronously in the background worker (`statvfs` on Unix, `GetDiskFreeSpaceExW` on Windows).
+  - Pinned `..` parent-directory entry at the top of the file list (unaffected by sorting or quick filter) with single-click navigation back to the parent directory.
+- **Changed**:
+  - `TabState::visible_stats()` excludes the `..` parent entry from item count and size totals.
+
 ### v0.1.8
 - **Added**:
   - Multi-resolution Windows application icon (`packaging/windows/AppIcon.ico`, 16px–256px) generated from `assets/Luna_Commander_Icon.jpeg` with anti-aliased rounded corners.

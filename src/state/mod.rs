@@ -14,10 +14,58 @@ use persist::{build_pane_from_persisted, ColumnWidths, PersistedAppState, Prefer
 use preview::PreviewState;
 use search::SearchState;
 use std::collections::{HashSet, VecDeque};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
+use std::time::Instant;
 use tasks::TaskRegistry;
+
+/// One dragged file or directory entry with its screen-space origin for gathering animation.
+#[derive(Debug, Clone)]
+pub struct DragItemPreview {
+    pub path: PathBuf,
+    pub name: String,
+    pub is_dir: bool,
+    pub origin_pos: [f32; 2],
+}
+
+/// Valid drop destination currently hovered during a drag operation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DropTarget {
+    pub pane: PaneSide,
+    pub dir: PathBuf,
+    pub folder_name: Option<String>,
+}
+
+/// Active mouse drag-and-drop state across dual panes.
+#[derive(Debug, Clone)]
+pub struct DragDropState {
+    pub source_pane: PaneSide,
+    pub source_tab_id: u64,
+    pub source_dir: PathBuf,
+    pub items: Vec<DragItemPreview>,
+    pub press_pos: [f32; 2],
+    pub active: bool,
+    pub started_at: Option<Instant>,
+    pub hovered_target: Option<DropTarget>,
+}
+
+/// Pure path-level check whether `target_dir` is a valid drop destination for `items`
+/// (rejects empty sources, dropping into the same parent directory, or dropping a folder into itself/descendant).
+pub fn is_valid_drop_target(items: &[DragItemPreview], target_dir: &Path) -> bool {
+    if items.is_empty() {
+        return false;
+    }
+    for item in items {
+        if item.path.parent() == Some(target_dir) {
+            return false;
+        }
+        if target_dir == item.path || target_dir.starts_with(&item.path) {
+            return false;
+        }
+    }
+    true
+}
 
 /// Which pane currently holds keyboard focus.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -64,6 +112,13 @@ pub enum ActiveModal {
     },
     ConfirmTransfer {
         is_move: bool,
+        source_pane: PaneSide,
+        source_tab_id: u64,
+        source_dir: PathBuf,
+        target_dir: PathBuf,
+        sources: Vec<PathBuf>,
+    },
+    ConfirmDropTransfer {
         source_pane: PaneSide,
         source_tab_id: u64,
         source_dir: PathBuf,
@@ -151,6 +206,7 @@ pub struct AppState {
     pub update_cancel: Option<Arc<AtomicBool>>,
     pub pending_silent_install: Option<PreparedUpdate>,
     pub silent_update_started: bool,
+    pub drag_drop: Option<DragDropState>,
     next_tab_id: u64,
 }
 
@@ -177,6 +233,7 @@ impl AppState {
             update_cancel: None,
             pending_silent_install: None,
             silent_update_started: false,
+            drag_drop: None,
             next_tab_id: 3,
         }
     }
@@ -206,6 +263,7 @@ impl AppState {
             update_cancel: None,
             pending_silent_install: None,
             silent_update_started: false,
+            drag_drop: None,
             next_tab_id,
         }
     }
@@ -339,5 +397,36 @@ mod tests {
         app.sync_window_size(1440.0, 900.0);
         assert_eq!(app.column_widths, ColumnWidths::default());
         assert_eq!(app.column_reset_epoch, 2);
+    }
+
+    #[test]
+    fn is_valid_drop_target_blocks_same_dir_self_and_descendant() {
+        let items = vec![
+            DragItemPreview {
+                path: PathBuf::from("/tmp/src/folder_a"),
+                name: "folder_a".to_string(),
+                is_dir: true,
+                origin_pos: [10.0, 20.0],
+            },
+            DragItemPreview {
+                path: PathBuf::from("/tmp/src/file.txt"),
+                name: "file.txt".to_string(),
+                is_dir: false,
+                origin_pos: [10.0, 40.0],
+            },
+        ];
+
+        assert!(!is_valid_drop_target(&[], Path::new("/tmp/dst")));
+        assert!(!is_valid_drop_target(&items, Path::new("/tmp/src")));
+        assert!(!is_valid_drop_target(
+            &items,
+            Path::new("/tmp/src/folder_a")
+        ));
+        assert!(!is_valid_drop_target(
+            &items,
+            Path::new("/tmp/src/folder_a/sub")
+        ));
+        assert!(is_valid_drop_target(&items, Path::new("/tmp/src/folder_b")));
+        assert!(is_valid_drop_target(&items, Path::new("/tmp/dst")));
     }
 }

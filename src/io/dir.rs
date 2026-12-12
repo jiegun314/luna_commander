@@ -75,6 +75,20 @@ where
     let read_dir = std::fs::read_dir(path).map_err(|e| format_read_dir_error(path, &e))?;
 
     let mut entries = Vec::new();
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        entries.push(DirEntryInfo {
+            name: "..".to_string(),
+            path: parent.to_path_buf(),
+            is_dir: true,
+            is_symlink: false,
+            is_hidden: false,
+            size: None,
+            modified: None,
+            metadata_error: None,
+        });
+    }
     for item in read_dir {
         let dir_entry = match item {
             Ok(entry) => entry,
@@ -173,6 +187,14 @@ pub fn entry_extension(entry: &DirEntryInfo) -> &str {
 /// Sorts directory entries with directories grouped before files.
 pub fn sort_entries(entries: &mut [DirEntryInfo], column: SortColumn, ascending: bool) {
     entries.sort_by(|a, b| {
+        // Always keep parent navigation entry ".." pinned at the very top.
+        match (a.name == "..", b.name == "..") {
+            (true, false) => return Ordering::Less,
+            (false, true) => return Ordering::Greater,
+            (true, true) => return Ordering::Equal,
+            (false, false) => {}
+        }
+
         // Always keep directories before files regardless of sort direction.
         match (a.is_dir, b.is_dir) {
             (true, false) => return Ordering::Less,
@@ -221,12 +243,14 @@ mod tests {
         let mut entries = read_dir_entries(dir.path()).expect("read_dir_entries");
         sort_entries(&mut entries, SortColumn::Name, true);
 
-        assert_eq!(entries.len(), 2);
-        assert_eq!(entries[0].name, "subdir");
+        assert_eq!(entries.len(), 3);
+        assert_eq!(entries[0].name, "..");
         assert!(entries[0].is_dir);
-        assert_eq!(entries[1].name, "hello.txt");
-        assert!(!entries[1].is_dir);
-        assert_eq!(entries[1].size, Some(5));
+        assert_eq!(entries[1].name, "subdir");
+        assert!(entries[1].is_dir);
+        assert_eq!(entries[2].name, "hello.txt");
+        assert!(!entries[2].is_dir);
+        assert_eq!(entries[2].size, Some(5));
     }
 
     #[cfg(unix)]
@@ -243,7 +267,7 @@ mod tests {
         .expect("symlink");
 
         let entries = read_dir_entries(dir.path()).expect("read_dir_entries");
-        assert_eq!(entries.len(), 2);
+        assert_eq!(entries.len(), 3);
 
         let broken = entries
             .iter()
@@ -263,9 +287,10 @@ mod tests {
         let mut entries = read_dir_entries(dir.path()).expect("read_dir_entries");
         sort_entries(&mut entries, SortColumn::Name, false);
 
-        assert_eq!(entries[0].name, "alpha_dir");
-        assert_eq!(entries[1].name, "zeta.txt");
-        assert_eq!(entries[2].name, "beta.txt");
+        assert_eq!(entries[0].name, "..");
+        assert_eq!(entries[1].name, "alpha_dir");
+        assert_eq!(entries[2].name, "zeta.txt");
+        assert_eq!(entries[3].name, "beta.txt");
     }
 
     #[test]

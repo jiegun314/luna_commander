@@ -43,11 +43,13 @@ impl IoWorker {
                     match cmd {
                         IoCommand::ReadDir { pane, tab_id, path } => {
                             let result = dir::read_dir_entries(&path);
+                            let disk_free_bytes = platform::disk_available_bytes(&path);
                             let _ = worker_event_tx.send(IoEvent::DirLoaded {
                                 pane,
                                 tab_id,
                                 path,
                                 result,
+                                disk_free_bytes,
                             });
                             worker_ctx.request_repaint();
                         }

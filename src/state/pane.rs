@@ -116,6 +116,7 @@ pub struct TabState {
     pub show_hidden: bool,
     pub lock_mode: TabLockMode,
     pub locked_root: Option<PathBuf>,
+    pub disk_free_bytes: Option<u64>,
 }
 
 impl TabState {
@@ -146,6 +147,7 @@ impl TabState {
             show_hidden: false,
             lock_mode: TabLockMode::Unlocked,
             locked_root: None,
+            disk_free_bytes: None,
         }
     }
 
@@ -230,6 +232,21 @@ impl TabState {
                 }
             }
         }
+    }
+
+    /// Returns `(visible_count, total_visible_bytes)` for entries in this tab (excluding `..`).
+    pub fn visible_stats(&self) -> (usize, u64) {
+        let mut count = 0usize;
+        let mut bytes = 0u64;
+        for &idx in &self.visible_indices {
+            if let Some(entry) = self.entries.get(idx)
+                && entry.name != ".."
+            {
+                count += 1;
+                bytes = bytes.saturating_add(entry.size.unwrap_or(0));
+            }
+        }
+        (count, bytes)
     }
 
     /// Returns `(selected_count, total_selected_bytes)` for entries in this tab.

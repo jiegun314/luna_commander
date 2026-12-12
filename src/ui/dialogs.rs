@@ -175,6 +175,7 @@ pub fn render_modal(
         ActiveModal::ShortcutsHelp => 560.0,
         ActiveModal::About => 540.0,
         ActiveModal::ConfirmTrash { .. } | ActiveModal::ConfirmTransfer { .. } => 440.0,
+        ActiveModal::ConfirmDropTransfer { .. } => 460.0,
         ActiveModal::Mkdir { .. } | ActiveModal::Rename { .. } => 420.0,
     };
 
@@ -478,6 +479,70 @@ pub fn render_modal(
                     surrender_current_focus(ctx);
                     action = DialogAction::SubmitTransfer {
                         is_move: *is_move,
+                        source_pane: *source_pane,
+                        source_tab_id: *source_tab_id,
+                        source_dir: source_dir.clone(),
+                        target_dir: target_dir.clone(),
+                        sources: sources.clone(),
+                    };
+                }
+            }
+            ActiveModal::ConfirmDropTransfer {
+                source_pane,
+                source_tab_id,
+                source_dir,
+                target_dir,
+                sources,
+            } => {
+                let title_text = if sources.len() == 1 {
+                    let name = sources[0]
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| sources[0].display().to_string());
+                    format!("将 “{name}” 复制或移动到目标位置？")
+                } else {
+                    format!("将 {} 个项目复制或移动到目标位置？", sources.len())
+                };
+                ui.horizontal(|ui| {
+                    modal_icon_badge(
+                        ui,
+                        Icon::FolderInput,
+                        style.badge_accent_bg,
+                        style.badge_accent_fg,
+                    );
+                    ui.add_space(14.0);
+                    ui.vertical(|ui| {
+                        ui.set_max_width(380.0);
+                        modal_title(ui, &style, &title_text);
+                        ui.add_space(6.0);
+                        modal_desc(ui, &style, &format!("目标位置: {}", target_dir.display()));
+                    });
+                });
+
+                ui.add_space(18.0);
+                let mut chosen_move: Option<bool> = if enter_pressed { Some(false) } else { None };
+                let mut cancel = false;
+                modal_button_row(ui, |ui| {
+                    if ui.add(modal_primary_button(&style, "复制")).clicked() {
+                        chosen_move = Some(false);
+                    }
+                    ui.add_space(8.0);
+                    if ui.add(modal_secondary_button(&style, "移动")).clicked() {
+                        chosen_move = Some(true);
+                    }
+                    ui.add_space(8.0);
+                    if ui.add(modal_secondary_button(&style, "取消")).clicked() {
+                        cancel = true;
+                    }
+                });
+
+                if cancel {
+                    surrender_current_focus(ctx);
+                    action = DialogAction::Cancel;
+                } else if let Some(is_move) = chosen_move {
+                    surrender_current_focus(ctx);
+                    action = DialogAction::SubmitTransfer {
+                        is_move,
                         source_pane: *source_pane,
                         source_tab_id: *source_tab_id,
                         source_dir: source_dir.clone(),

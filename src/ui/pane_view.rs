@@ -4,7 +4,7 @@ use crate::io::DirEntryInfo;
 use crate::state::actions::{can_execute_for_tab, AppAction};
 use crate::state::pane::{split_breadcrumb_segments, PaneState, SortColumn, TabLockMode};
 use crate::state::persist::{AccentColor, ColumnWidths, ThemeMode};
-use crate::state::PaneSide;
+use crate::state::{is_valid_drop_target, DragDropState, DragItemPreview, DropTarget, PaneSide};
 use crate::ui::icons::{
     entry_icon, ghost_icon_button, icon_colored, icon_label_job, icon_rich_text,
     menu_icon_for_action, COMPACT_ICON_BUTTON_SIZE,
@@ -43,6 +43,14 @@ pub enum PaneViewAction {
     SetTabLock(PaneSide, usize, TabLockMode),
     ReturnToLockedDir(PaneSide, usize),
     ContextAppAction(PaneSide, AppAction),
+    BeginDragCandidate {
+        side: PaneSide,
+        tab_id: u64,
+        source_dir: PathBuf,
+        press_pos: [f32; 2],
+        items: Vec<DragItemPreview>,
+    },
+    SetDropHover(DropTarget),
 }
 
 /// Configuration passed to `render_pane` from `AppState`.
@@ -55,6 +63,7 @@ pub struct PaneRenderConfig<'a> {
     pub theme_mode: ThemeMode,
     pub accent_color: AccentColor,
     pub file_list_font_size: f32,
+    pub drag_drop: Option<&'a DragDropState>,
 }
 
 /// Renders one pane (path bar, virtualized file table, and status footer).
@@ -70,6 +79,9 @@ pub fn render_pane(
     let modal_open = cfg.modal_open;
     let column_widths = cfg.column_widths;
     let pal = palette_with_accent(cfg.theme_mode, cfg.accent_color);
+    let (pointer_pos, primary_pressed) =
+        ui.input(|i| (i.pointer.interact_pos(), i.pointer.primary_pressed()));
+    let mut hovered_folder_drop: Option<(egui::Rect, PathBuf, String)> = None;
 
     let border_color = if is_active {
         pal.active_border.gamma_multiply(0.85)
@@ -694,7 +706,7 @@ pub fn render_pane(
                         ))
                         .striped(true)
                         .resizable(true)
-                        .sense(Sense::click())
+                        .sense(Sense::click_and_drag())
                         .cell_layout(egui::Layout::left_to_right(Align::Center))
                         .column(Column::remainder().at_least(120.0))
                         .column(Column::exact(56.0).resizable(false))
@@ -712,6 +724,9 @@ pub fn render_pane(
                     let cursor_index = tab.cursor_index;
                     let in_archive = tab.archive_location.is_some();
                     let mut pending_context_row: Option<usize> = None;
+                    let mut pending_drag_row: Option<(usize, [f32; 2])> = None;
+                    let mut visible_row_centers: Vec<(PathBuf, String, bool, [f32; 2])> =
+                        Vec::new();
 
                     table
                         .header(header_height, |mut header| {
@@ -883,19 +898,63 @@ pub fn render_pane(
                                 });
 
                                 let row_resp = row.response();
+                                let row_center =
+                                    [row_resp.rect.center().x, row_resp.rect.center().y];
+                                if !is_parent {
+                                    visible_row_centers.push((
+                                        entry.path.clone(),
+                                        entry_name.clone(),
+                                        entry.is_dir,
+                                        row_center,
+                                    ));
+                                }
+
+                                if !modal_open
+                                    && !in_archive
+                                    && !is_parent
+                                    && cfg.drag_drop.is_none()
+                                    && !click_cmd
+                                    && !click_shift
+                                    && primary_pressed
+                                    && row_resp.hovered()
+                                {
+                                    let p = pointer_pos.map_or(row_center, |pos| [pos.x, pos.y]);
+                                    pending_drag_row = Some((row_idx, p));
+                                }
+
+                                if let Some(drag) = cfg.drag_drop
+                                    && drag.active
+                                    && entry.is_dir
+                                    && !is_parent
+                                    && !in_archive
+                                    && pointer_pos.is_some_and(|p| row_resp.rect.contains(p))
+                                    && is_valid_drop_target(&drag.items, &entry.path)
+                                {
+                                    hovered_folder_drop = Some((
+                                        row_resp.rect,
+                                        entry.path.clone(),
+                                        entry_name.clone(),
+                                    ));
+                                }
 
                                 if row_resp.clicked() {
                                     actions.push(PaneViewAction::FocusPane(side));
-                                    actions.push(PaneViewAction::SelectRow {
-                                        side,
-                                        row: row_idx,
-                                        cmd_or_ctrl: click_cmd,
-                                        shift: click_shift,
-                                    });
+                                    if is_parent {
+                                        actions.push(PaneViewAction::GoParent(side));
+                                    } else {
+                                        actions.push(PaneViewAction::SelectRow {
+                                            side,
+                                            row: row_idx,
+                                            cmd_or_ctrl: click_cmd,
+                                            shift: click_shift,
+                                        });
+                                    }
                                 }
                                 if row_resp.double_clicked() {
                                     actions.push(PaneViewAction::FocusPane(side));
-                                    actions.push(PaneViewAction::OpenRow(side, row_idx));
+                                    if !is_parent {
+                                        actions.push(PaneViewAction::OpenRow(side, row_idx));
+                                    }
                                 }
                                 if !modal_open && row_resp.secondary_clicked() {
                                     actions.push(PaneViewAction::FocusPane(side));
@@ -1032,12 +1091,67 @@ pub fn render_pane(
                     if let Some(ctx_row) = pending_context_row {
                         tab.prepare_context_menu(ctx_row);
                     }
+                    if let Some((drag_row_idx, press_pos)) = pending_drag_row
+                        && let Some(pressed_entry) = tab.visible_entry(drag_row_idx)
+                        && pressed_entry.name != ".."
+                    {
+                        let items = if tab.selected_paths.contains(&pressed_entry.path) {
+                            let mut list = Vec::new();
+                            let mut seen = std::collections::HashSet::new();
+                            for (path, name, is_dir, center) in &visible_row_centers {
+                                if tab.selected_paths.contains(path) && seen.insert(path.clone()) {
+                                    list.push(DragItemPreview {
+                                        path: path.clone(),
+                                        name: name.clone(),
+                                        is_dir: *is_dir,
+                                        origin_pos: *center,
+                                    });
+                                }
+                            }
+                            for entry in &tab.entries {
+                                if entry.name != ".."
+                                    && tab.selected_paths.contains(&entry.path)
+                                    && seen.insert(entry.path.clone())
+                                {
+                                    list.push(DragItemPreview {
+                                        path: entry.path.clone(),
+                                        name: format_entry_name(entry),
+                                        is_dir: entry.is_dir,
+                                        origin_pos: press_pos,
+                                    });
+                                }
+                            }
+                            list
+                        } else {
+                            let origin = visible_row_centers
+                                .iter()
+                                .find(|(p, _, _, _)| p == &pressed_entry.path)
+                                .map(|(_, _, _, c)| *c)
+                                .unwrap_or(press_pos);
+                            vec![DragItemPreview {
+                                path: pressed_entry.path.clone(),
+                                name: format_entry_name(pressed_entry),
+                                is_dir: pressed_entry.is_dir,
+                                origin_pos: origin,
+                            }]
+                        };
+                        if !items.is_empty() {
+                            actions.push(PaneViewAction::BeginDragCandidate {
+                                side,
+                                tab_id: tab.id,
+                                source_dir: tab.current_path.clone(),
+                                press_pos,
+                                items,
+                            });
+                        }
+                    }
                 },
             );
 
             ui.separator();
 
             // Status footer
+            let (visible_count, visible_bytes) = tab.visible_stats();
             let (selected_count, selected_bytes) = tab.selection_stats();
             ui.horizontal(|ui| {
                 let status_text = if let Some(err) = &tab.error {
@@ -1045,12 +1159,8 @@ pub fn render_pane(
                 } else if tab.is_loading {
                     RichText::new("Loading...")
                 } else {
-                    let count = tab.visible_len();
-                    let base = if count == 1 {
-                        "1 item".to_string()
-                    } else {
-                        format!("{count} items")
-                    };
+                    let unit = if visible_count == 1 { "item" } else { "items" };
+                    let base = format!("{visible_count} {unit} ({})", format_bytes(visible_bytes));
                     if selected_count > 0 {
                         RichText::new(format!(
                             "{base} | {selected_count} selected ({})",
@@ -1060,7 +1170,21 @@ pub fn render_pane(
                         RichText::new(base)
                     }
                 };
-                ui.add(egui::Label::new(status_text).truncate());
+                if let Some(free_bytes) = tab.disk_free_bytes {
+                    let right_text = format!("磁盘可用: {}", format_bytes(free_bytes));
+                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                        ui.label(
+                            RichText::new(right_text)
+                                .size(12.0)
+                                .color(pal.text_secondary),
+                        );
+                        ui.with_layout(egui::Layout::left_to_right(Align::Center), |ui| {
+                            ui.add(egui::Label::new(status_text).truncate());
+                        });
+                    });
+                } else {
+                    ui.add(egui::Label::new(status_text).truncate());
+                }
             });
         });
 
@@ -1072,6 +1196,67 @@ pub fn render_pane(
         );
         ui.painter()
             .rect_filled(accent_bar, egui::CornerRadius::same(1), pal.active_border);
+    }
+
+    if let Some((folder_rect, dir, folder_name)) = hovered_folder_drop {
+        let painter = ui.painter();
+        painter.rect_filled(
+            folder_rect,
+            egui::CornerRadius::same(4),
+            pal.accent_selection_fill.gamma_multiply(0.55),
+        );
+        painter.rect_stroke(
+            folder_rect,
+            egui::CornerRadius::same(4),
+            Stroke::new(1.5, pal.accent_border),
+            egui::StrokeKind::Inside,
+        );
+        actions.push(PaneViewAction::SetDropHover(DropTarget {
+            pane: side,
+            dir,
+            folder_name: Some(folder_name),
+        }));
+    } else if let Some(drag) = cfg.drag_drop
+        && drag.active
+        && side != drag.source_pane
+        && pane.active_tab().archive_location.is_none()
+        && pointer_pos.is_some_and(|p| frame_resp.response.rect.contains(p))
+        && is_valid_drop_target(&drag.items, &pane.active_tab().current_path)
+    {
+        let r = frame_resp.response.rect;
+        let painter = ui.painter();
+        painter.rect_filled(
+            r,
+            egui::CornerRadius::same(6),
+            pal.accent_primary.gamma_multiply(0.06),
+        );
+        painter.rect_stroke(
+            r,
+            egui::CornerRadius::same(6),
+            Stroke::new(2.0, pal.accent_primary),
+            egui::StrokeKind::Inside,
+        );
+        let hint_galley = painter.layout_no_wrap(
+            "释放以复制或移动到当前目录".to_string(),
+            egui::FontId::proportional(12.0),
+            pal.accent_on_primary,
+        );
+        let badge_size = hint_galley.size() + egui::vec2(20.0, 10.0);
+        let badge_rect = egui::Rect::from_center_size(
+            egui::pos2(r.center().x, r.bottom() - 26.0),
+            badge_size,
+        );
+        painter.rect_filled(badge_rect, egui::CornerRadius::same(12), pal.accent_primary);
+        painter.galley(
+            badge_rect.center() - hint_galley.size() * 0.5,
+            hint_galley,
+            pal.accent_on_primary,
+        );
+        actions.push(PaneViewAction::SetDropHover(DropTarget {
+            pane: side,
+            dir: pane.active_tab().current_path.clone(),
+            folder_name: None,
+        }));
     }
 
     actions
@@ -1207,4 +1392,171 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let year = y + if m <= 2 { 1 } else { 0 };
     (year, m as u32, d as u32)
+}
+
+/// Renders the floating drag preview card(s) with a smooth multi-item gathering animation.
+pub fn render_drag_overlay(
+    ctx: &egui::Context,
+    drag: &DragDropState,
+    theme_mode: ThemeMode,
+    accent_color: AccentColor,
+) {
+    if !drag.active || drag.items.is_empty() {
+        return;
+    }
+    let Some(pointer_pos) = ctx.input(|i| i.pointer.interact_pos()) else {
+        return;
+    };
+
+    const GATHER_DURATION_SECS: f32 = 0.24;
+    let elapsed = drag
+        .started_at
+        .map_or(GATHER_DURATION_SECS, |t| t.elapsed().as_secs_f32());
+    let t = (elapsed / GATHER_DURATION_SECS).clamp(0.0, 1.0);
+    let ease = 1.0 - (1.0 - t).powi(3);
+    if t < 1.0 {
+        ctx.request_repaint();
+    }
+
+    let pal = palette_with_accent(theme_mode, accent_color);
+    let painter = ctx.layer_painter(egui::LayerId::new(
+        egui::Order::Tooltip,
+        egui::Id::new("luna_drag_drop_overlay"),
+    ));
+
+    let anchor = pointer_pos + egui::vec2(104.0, 26.0);
+    let max_cards = drag.items.len().min(6);
+    let base_size = egui::vec2(188.0, 30.0);
+
+    for idx in (0..max_cards).rev() {
+        let item = &drag.items[idx];
+        let origin = egui::pos2(item.origin_pos[0], item.origin_pos[1]);
+        let mut delta = origin - anchor;
+        let len = delta.length();
+        if len > 170.0 {
+            delta = (delta / len) * 170.0;
+        } else if max_cards > 1 && len < 14.0 {
+            let angle = (idx as f32) * 1.15;
+            let dist = 26.0 + (idx as f32) * 12.0;
+            delta = egui::vec2(angle.cos() * dist, angle.sin() * dist);
+        }
+        let start_center = anchor + delta;
+        let stack_offset = egui::vec2(idx as f32 * 3.0, idx as f32 * 3.0);
+        let end_center = anchor + stack_offset;
+        let center = start_center.lerp(end_center, ease);
+
+        let scale = if idx == 0 { 1.0 } else { 0.93 + 0.07 * ease };
+        let card_rect = egui::Rect::from_center_size(center, base_size * scale);
+        let alpha = if idx == 0 {
+            0.97
+        } else {
+            (0.70 - idx as f32 * 0.08).max(0.28)
+        };
+
+        let shadow_rect = card_rect.translate(egui::vec2(0.0, 3.0));
+        painter.rect_filled(
+            shadow_rect,
+            egui::CornerRadius::same(7),
+            egui::Color32::from_black_alpha((42.0 * alpha) as u8),
+        );
+        painter.rect_filled(
+            card_rect,
+            egui::CornerRadius::same(7),
+            pal.pane_bg.gamma_multiply(alpha),
+        );
+        let stroke_color = if idx == 0 {
+            pal.accent_border
+        } else {
+            pal.inactive_border.gamma_multiply(alpha)
+        };
+        painter.rect_stroke(
+            card_rect,
+            egui::CornerRadius::same(7),
+            Stroke::new(if idx == 0 { 1.25 } else { 1.0 }, stroke_color),
+            egui::StrokeKind::Inside,
+        );
+
+        if idx == 0 || t < 0.90 {
+            let icon = if item.is_dir {
+                Icon::Folder
+            } else {
+                Icon::File
+            };
+            let icon_color = if item.is_dir {
+                pal.dir_color
+            } else {
+                pal.text_primary
+            }
+            .gamma_multiply(alpha);
+            let icon_galley = painter.layout_no_wrap(
+                icon.unicode().to_string(),
+                egui::FontId::new(14.0, crate::ui::icons::lucide_family()),
+                icon_color,
+            );
+            let icon_pos = egui::pos2(
+                card_rect.left() + 10.0,
+                card_rect.center().y - icon_galley.size().y * 0.5,
+            );
+            painter.galley(icon_pos, icon_galley, icon_color);
+
+            let mut name_text = item.name.clone();
+            if name_text.chars().count() > 18 {
+                let clipped: String = name_text.chars().take(17).collect();
+                name_text = format!("{clipped}…");
+            }
+            let text_color = pal.text_primary.gamma_multiply(alpha);
+            let text_galley = painter.layout_no_wrap(
+                name_text,
+                egui::FontId::proportional(12.5),
+                text_color,
+            );
+            let text_pos = egui::pos2(
+                card_rect.left() + 30.0,
+                card_rect.center().y - text_galley.size().y * 0.5,
+            );
+            painter.galley(text_pos, text_galley, text_color);
+        }
+
+        if idx == 0 && drag.items.len() > 1 {
+            let count_galley = painter.layout_no_wrap(
+                drag.items.len().to_string(),
+                egui::FontId::proportional(11.0),
+                pal.accent_on_primary,
+            );
+            let badge_w = (count_galley.size().x + 10.0).max(20.0);
+            let badge_h = 18.0;
+            let badge_rect = egui::Rect::from_center_size(
+                egui::pos2(card_rect.right() - 4.0, card_rect.top() + 2.0),
+                egui::vec2(badge_w, badge_h),
+            );
+            painter.rect_filled(badge_rect, egui::CornerRadius::same(9), pal.accent_primary);
+            painter.galley(
+                badge_rect.center() - count_galley.size() * 0.5,
+                count_galley,
+                pal.accent_on_primary,
+            );
+        }
+    }
+
+    if let Some(target) = &drag.hovered_target {
+        let hint = match &target.folder_name {
+            Some(name) => format!("拖放到: {name}"),
+            None => "拖放到此目录".to_string(),
+        };
+        let hint_galley = painter.layout_no_wrap(
+            hint,
+            egui::FontId::proportional(11.5),
+            pal.accent_on_primary,
+        );
+        let pill_rect = egui::Rect::from_center_size(
+            anchor + egui::vec2(0.0, 29.0),
+            hint_galley.size() + egui::vec2(16.0, 8.0),
+        );
+        painter.rect_filled(pill_rect, egui::CornerRadius::same(10), pal.accent_primary);
+        painter.galley(
+            pill_rect.center() - hint_galley.size() * 0.5,
+            hint_galley,
+            pal.accent_on_primary,
+        );
+    }
 }
