@@ -5,7 +5,7 @@ pub mod preview;
 pub mod search;
 pub mod tasks;
 
-use crate::io::platform::{build_sidebar_sections, SidebarSections};
+use crate::io::platform::{build_sidebar_sections, NetworkInfo, SidebarEntry, SidebarSections};
 use crate::io::rename::{RenameOptions, RenamePlan, RenameTarget};
 use crate::io::updater::{PreparedUpdate, ReleaseInfo};
 use crate::io::FileConflict;
@@ -37,6 +37,28 @@ pub struct DropTarget {
     pub folder_name: Option<String>,
 }
 
+/// Active inline rename editor state inside a file table Name cell.
+#[derive(Debug, Clone)]
+pub struct InlineRenameState {
+    pub pane: PaneSide,
+    pub tab_id: u64,
+    pub from: PathBuf,
+    pub is_dir: bool,
+    pub input: String,
+    pub just_opened: bool,
+}
+
+/// Pending slow-click inline rename waiting to ensure the click is not a double-click.
+#[derive(Debug, Clone)]
+pub struct PendingInlineRename {
+    pub pane: PaneSide,
+    pub tab_id: u64,
+    pub from: PathBuf,
+    pub is_dir: bool,
+    pub name: String,
+    pub trigger_at: Instant,
+}
+
 /// Active mouse drag-and-drop state across dual panes.
 #[derive(Debug, Clone)]
 pub struct DragDropState {
@@ -48,6 +70,18 @@ pub struct DragDropState {
     pub active: bool,
     pub started_at: Option<Instant>,
     pub hovered_target: Option<DropTarget>,
+    pub hovered_favorites: bool,
+    pub hovered_quick_apps: bool,
+}
+
+/// Returns `true` if `item` can be pinned to the "应用直达" launcher
+/// (any file such as `.exe`/`.lnk`/binary, or a macOS `.app` bundle directory).
+pub fn is_app_launch_candidate(item: &DragItemPreview) -> bool {
+    !item.is_dir
+        || item
+            .path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("app"))
 }
 
 /// Pure path-level check whether `target_dir` is a valid drop destination for `items`
@@ -150,19 +184,72 @@ pub enum ActiveModal {
 /// UI state for the collapsible left navigation sidebar.
 pub struct SidebarState {
     pub sections: SidebarSections,
+    pub quick_apps: Vec<SidebarEntry>,
     pub quick_expanded: bool,
     pub favorites_expanded: bool,
+    pub quick_apps_expanded: bool,
     pub locations_expanded: bool,
+    pub favorites_customized: bool,
 }
 
 impl Default for SidebarState {
     fn default() -> Self {
         Self {
             sections: build_sidebar_sections(),
+            quick_apps: Vec::new(),
             quick_expanded: true,
             favorites_expanded: true,
+            quick_apps_expanded: true,
             locations_expanded: true,
+            favorites_customized: false,
         }
+    }
+}
+
+impl SidebarState {
+    /// Adds an app/executable to `quick_apps` if not already present. Returns `true` if inserted.
+    pub fn add_quick_app(&mut self, label: String, path: PathBuf) -> bool {
+        if self.quick_apps.iter().any(|e| e.path == path) {
+            return false;
+        }
+        let clean_label = label.strip_suffix(".app").unwrap_or(&label).to_string();
+        self.quick_apps.push(SidebarEntry {
+            label: clean_label,
+            badge: "APP".to_string(),
+            path,
+        });
+        true
+    }
+
+    /// Removes the app matching `path` from `quick_apps`. Returns `true` if removed.
+    pub fn remove_quick_app(&mut self, path: &Path) -> bool {
+        let before = self.quick_apps.len();
+        self.quick_apps.retain(|e| e.path != path);
+        self.quick_apps.len() != before
+    }
+    /// Adds a folder to `favorites` if not already present. Returns `true` if inserted.
+    pub fn add_favorite(&mut self, label: String, path: PathBuf) -> bool {
+        if self.sections.favorites.iter().any(|e| e.path == path) {
+            return false;
+        }
+        self.sections.favorites.push(SidebarEntry {
+            label,
+            badge: String::new(),
+            path,
+        });
+        self.favorites_customized = true;
+        true
+    }
+
+    /// Removes the favorite matching `path`. Returns `true` if removed.
+    pub fn remove_favorite(&mut self, path: &Path) -> bool {
+        let before = self.sections.favorites.len();
+        self.sections.favorites.retain(|e| e.path != path);
+        let removed = self.sections.favorites.len() != before;
+        if removed {
+            self.favorites_customized = true;
+        }
+        removed
     }
 }
 
@@ -207,6 +294,9 @@ pub struct AppState {
     pub pending_silent_install: Option<PreparedUpdate>,
     pub silent_update_started: bool,
     pub drag_drop: Option<DragDropState>,
+    pub inline_rename: Option<InlineRenameState>,
+    pub pending_inline_rename: Option<PendingInlineRename>,
+    pub network_info: Option<NetworkInfo>,
     next_tab_id: u64,
 }
 
@@ -234,6 +324,9 @@ impl AppState {
             pending_silent_install: None,
             silent_update_started: false,
             drag_drop: None,
+            inline_rename: None,
+            pending_inline_rename: None,
+            network_info: None,
             next_tab_id: 3,
         }
     }
@@ -243,6 +336,31 @@ impl AppState {
         let mut next_tab_id = 1u64;
         let left_pane = build_pane_from_persisted(&persisted.left_pane, &mut next_tab_id);
         let right_pane = build_pane_from_persisted(&persisted.right_pane, &mut next_tab_id);
+        let mut sidebar = SidebarState::default();
+        if let Some(favs) = &persisted.favorites {
+            sidebar.sections.favorites = favs
+                .iter()
+                .map(|f| SidebarEntry {
+                    label: f.label.clone(),
+                    badge: f.badge.clone(),
+                    path: f.path.clone(),
+                })
+                .collect();
+            sidebar.favorites_customized = true;
+        }
+        sidebar.quick_apps = persisted
+            .quick_apps
+            .iter()
+            .map(|a| SidebarEntry {
+                label: a.label.clone(),
+                badge: if a.badge.is_empty() {
+                    "APP".to_string()
+                } else {
+                    a.badge.clone()
+                },
+                path: a.path.clone(),
+            })
+            .collect();
         Self {
             left_pane,
             right_pane,
@@ -252,7 +370,7 @@ impl AppState {
             tasks: TaskRegistry::new(),
             search: SearchState::new(),
             preview: PreviewState::new(),
-            sidebar: SidebarState::default(),
+            sidebar,
             column_widths: persisted.column_widths.clamped(),
             column_reset_epoch: 0,
             last_window_size: None,
@@ -264,6 +382,9 @@ impl AppState {
             pending_silent_install: None,
             silent_update_started: false,
             drag_drop: None,
+            inline_rename: None,
+            pending_inline_rename: None,
+            network_info: None,
             next_tab_id,
         }
     }

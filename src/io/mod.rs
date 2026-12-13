@@ -185,6 +185,7 @@ pub enum IoCommand {
         dest_dir: PathBuf,
         cancel_flag: Arc<AtomicBool>,
     },
+    ReadNetworkInfo,
 }
 
 /// Events emitted by the background I/O worker back to the UI thread.
@@ -292,4 +293,5 @@ pub enum IoEvent {
     SilentUpdateStaged {
         result: Result<Option<PreparedUpdate>, String>,
     },
+    NetworkInfoLoaded(platform::NetworkInfo),
 }

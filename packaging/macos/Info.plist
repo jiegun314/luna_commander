@@ -7,7 +7,7 @@
     <key>CFBundleDisplayName</key>
     <string>Luna Commander</string>
     <key>CFBundleExecutable</key>
-    <string>tc-egui</string>
+    <string>Luna-Commander</string>
     <key>CFBundleIconFile</key>
     <string>AppIcon</string>
     <key>CFBundleIdentifier</key>

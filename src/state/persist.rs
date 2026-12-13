@@ -222,6 +222,15 @@ impl Preferences {
     }
 }
 
+/// Serializable sidebar favorite entry.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PersistedFavorite {
+    pub label: String,
+    #[serde(default)]
+    pub badge: String,
+    pub path: PathBuf,
+}
+
 /// Serializable snapshot of persistent application state (excludes transient session state).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -232,6 +241,8 @@ pub struct PersistedAppState {
     pub right_pane: PersistedPane,
     pub column_widths: ColumnWidths,
     pub preferences: Preferences,
+    pub favorites: Option<Vec<PersistedFavorite>>,
+    pub quick_apps: Vec<PersistedFavorite>,
 }
 
 impl Default for PersistedAppState {
@@ -243,6 +254,8 @@ impl Default for PersistedAppState {
             right_pane: PersistedPane::default(),
             column_widths: ColumnWidths::default(),
             preferences: Preferences::default(),
+            favorites: None,
+            quick_apps: Vec::new(),
         }
     }
 }
@@ -389,6 +402,33 @@ pub fn snapshot_from_app_state(state: &AppState) -> PersistedAppState {
         right_pane: snapshot_pane(&state.right_pane),
         column_widths: state.column_widths.clamped(),
         preferences: state.preferences.clamped(),
+        favorites: if state.sidebar.favorites_customized {
+            Some(
+                state
+                    .sidebar
+                    .sections
+                    .favorites
+                    .iter()
+                    .map(|f| PersistedFavorite {
+                        label: f.label.clone(),
+                        badge: f.badge.clone(),
+                        path: f.path.clone(),
+                    })
+                    .collect(),
+            )
+        } else {
+            None
+        },
+        quick_apps: state
+            .sidebar
+            .quick_apps
+            .iter()
+            .map(|a| PersistedFavorite {
+                label: a.label.clone(),
+                badge: a.badge.clone(),
+                path: a.path.clone(),
+            })
+            .collect(),
     }
 }
 
@@ -526,6 +566,8 @@ mod tests {
                 file_list_font_size: 16.0,
                 auto_silent_update: false,
             },
+            favorites: None,
+            quick_apps: Vec::new(),
         };
 
         save_state_to_dir(dir.path(), &state).expect("save_state_to_dir");
@@ -606,6 +648,43 @@ mod tests {
     }
 
     #[test]
+    fn custom_favorites_add_dedup_remove_and_roundtrip_persist() {
+        let dir = TempDir::new().unwrap();
+        let custom = dir.path().join("Projects");
+        fs::create_dir_all(&custom).unwrap();
+
+        let mut app = AppState::new(dir.path().to_path_buf(), dir.path().to_path_buf());
+        assert!(!app.sidebar.favorites_customized);
+        assert!(app.sidebar.add_favorite("Projects".to_string(), custom.clone()));
+        assert!(!app.sidebar.add_favorite("Projects".to_string(), custom.clone()));
+        assert!(app.sidebar.favorites_customized);
+
+        let first_fav = app.sidebar.sections.favorites[0].path.clone();
+        assert!(app.sidebar.remove_favorite(&first_fav));
+        assert!(!app.sidebar.remove_favorite(&first_fav));
+
+        let snap = snapshot_from_app_state(&app);
+        save_state_to_dir(dir.path(), &snap).unwrap();
+        let (loaded, warn) = load_state_from_dir(dir.path(), dir.path(), dir.path());
+        assert!(warn.is_none());
+
+        let restored = AppState::from_persisted(&loaded, None);
+        assert!(restored.sidebar.favorites_customized);
+        assert!(restored
+            .sidebar
+            .sections
+            .favorites
+            .iter()
+            .any(|f| f.path == custom));
+        assert!(!restored
+            .sidebar
+            .sections
+            .favorites
+            .iter()
+            .any(|f| f.path == first_fav));
+    }
+
+    #[test]
     fn atomic_write_preserves_existing_file_on_error() {
         let dir = TempDir::new().expect("tempdir");
         let file_as_dir = dir.path().join("not_a_dir");
@@ -664,5 +743,51 @@ mod tests {
         let (legacy, warn2) = load_state_from_dir(dir.path(), &pane_dir, &pane_dir);
         assert!(warn2.is_none());
         assert_eq!(legacy.preferences.accent_color, AccentColor::SystemBlue);
+    }
+
+    #[test]
+    fn quick_apps_add_remove_and_roundtrip_persist() {
+        use crate::state::{is_app_launch_candidate, DragItemPreview};
+
+        let dir = TempDir::new().unwrap();
+        let app_bundle = dir.path().join("Safari.app");
+        let exe_file = dir.path().join("tool.exe");
+        let plain_dir = dir.path().join("Docs");
+
+        assert!(is_app_launch_candidate(&DragItemPreview {
+            path: app_bundle.clone(),
+            name: "Safari.app".to_string(),
+            is_dir: true,
+            origin_pos: [0.0, 0.0],
+        }));
+        assert!(is_app_launch_candidate(&DragItemPreview {
+            path: exe_file.clone(),
+            name: "tool.exe".to_string(),
+            is_dir: false,
+            origin_pos: [0.0, 0.0],
+        }));
+        assert!(!is_app_launch_candidate(&DragItemPreview {
+            path: plain_dir,
+            name: "Docs".to_string(),
+            is_dir: true,
+            origin_pos: [0.0, 0.0],
+        }));
+
+        let mut app = AppState::new(dir.path().to_path_buf(), dir.path().to_path_buf());
+        assert!(app.sidebar.add_quick_app("Safari.app".to_string(), app_bundle.clone()));
+        assert!(!app.sidebar.add_quick_app("Safari.app".to_string(), app_bundle.clone()));
+        assert!(app.sidebar.add_quick_app("tool.exe".to_string(), exe_file.clone()));
+        assert_eq!(app.sidebar.quick_apps[0].label, "Safari");
+
+        let snap = snapshot_from_app_state(&app);
+        save_state_to_dir(dir.path(), &snap).unwrap();
+        let (loaded, warn) = load_state_from_dir(dir.path(), dir.path(), dir.path());
+        assert!(warn.is_none());
+
+        let mut restored = AppState::from_persisted(&loaded, None);
+        assert_eq!(restored.sidebar.quick_apps.len(), 2);
+        assert!(restored.sidebar.remove_quick_app(&app_bundle));
+        assert_eq!(restored.sidebar.quick_apps.len(), 1);
+        assert_eq!(restored.sidebar.quick_apps[0].path, exe_file);
     }
 }

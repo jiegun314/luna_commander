@@ -4,7 +4,10 @@ use crate::io::DirEntryInfo;
 use crate::state::actions::{can_execute_for_tab, AppAction};
 use crate::state::pane::{split_breadcrumb_segments, PaneState, SortColumn, TabLockMode};
 use crate::state::persist::{AccentColor, ColumnWidths, ThemeMode};
-use crate::state::{is_valid_drop_target, DragDropState, DragItemPreview, DropTarget, PaneSide};
+use crate::state::{
+    is_valid_drop_target, DragDropState, DragItemPreview, DropTarget, InlineRenameState, PaneSide,
+};
+use crate::ui::dialogs::initial_selection_char_len;
 use crate::ui::icons::{
     entry_icon, ghost_icon_button, icon_colored, icon_label_job, icon_rich_text,
     menu_icon_for_action, COMPACT_ICON_BUTTON_SIZE,
@@ -51,6 +54,15 @@ pub enum PaneViewAction {
         items: Vec<DragItemPreview>,
     },
     SetDropHover(DropTarget),
+    ScheduleInlineRename {
+        side: PaneSide,
+        tab_id: u64,
+        from: PathBuf,
+        is_dir: bool,
+        name: String,
+    },
+    CommitInlineRename,
+    CancelInlineRename,
 }
 
 /// Configuration passed to `render_pane` from `AppState`.
@@ -71,6 +83,7 @@ pub fn render_pane(
     ui: &mut egui::Ui,
     side: PaneSide,
     pane: &mut PaneState,
+    inline_rename: &mut Option<InlineRenameState>,
     cfg: &PaneRenderConfig<'_>,
 ) -> Vec<PaneViewAction> {
     let mut actions = Vec::new();
@@ -681,6 +694,7 @@ pub fn render_pane(
                     let row_height =
                         clamp_row_height((font_size + 12.0).max(DEFAULT_TABLE_ROW_HEIGHT));
                     ui.spacing_mut().interact_size.y = row_height;
+                    ui.spacing_mut().item_spacing.y = 0.0;
                     let row_count = tab.visible_len();
                     let header_height = 24.0;
                     let body_height = (table_height - header_height - 4.0).max(0.0);
@@ -816,8 +830,13 @@ pub fn render_pane(
                                 let is_parent = entry.name == "..";
 
                                 let item_icon = entry_icon(entry);
+                                let mut name_cell_rect = egui::Rect::NOTHING;
+                                let editing_this_row = inline_rename.as_ref().is_some_and(|r| {
+                                    r.pane == side && r.tab_id == tab.id && r.from == entry.path
+                                });
 
                                 row.col(|ui| {
+                                    name_cell_rect = ui.max_rect();
                                     centered_cell(
                                         ui,
                                         egui::Layout::left_to_right(Align::Center),
@@ -830,15 +849,51 @@ pub fn render_pane(
                                                 ))
                                                 .selectable(false),
                                             );
-                                            let mut rt = RichText::new(&entry_name)
-                                                .size(font_size)
-                                                .color(text_color);
-                                            if entry.is_dir {
-                                                rt = rt.strong();
+                                            if editing_this_row
+                                                && let Some(rename) = inline_rename.as_mut()
+                                            {
+                                                let mut output = crate::ui::centered_singleline(
+                                                    &mut rename.input,
+                                                )
+                                                .desired_width((ui.available_width() - 4.0).max(60.0))
+                                                .show(ui);
+                                                if rename.just_opened {
+                                                    output.response.request_focus();
+                                                    let end_chars = initial_selection_char_len(
+                                                        &rename.input,
+                                                        rename.is_dir,
+                                                    );
+                                                    output.state.cursor.set_char_range(Some(
+                                                        CCursorRange::two(
+                                                            CCursor::new(0),
+                                                            CCursor::new(end_chars),
+                                                        ),
+                                                    ));
+                                                    output.state.store(ui.ctx(), output.response.id);
+                                                    rename.just_opened = false;
+                                                } else if ui
+                                                    .input(|i| i.key_pressed(egui::Key::Escape))
+                                                {
+                                                    actions.push(PaneViewAction::CancelInlineRename);
+                                                } else if ui
+                                                    .input(|i| i.key_pressed(egui::Key::Enter))
+                                                    || output.response.lost_focus()
+                                                {
+                                                    actions.push(PaneViewAction::CommitInlineRename);
+                                                }
+                                            } else {
+                                                let mut rt = RichText::new(&entry_name)
+                                                    .size(font_size)
+                                                    .color(text_color);
+                                                if entry.is_dir {
+                                                    rt = rt.strong();
+                                                }
+                                                ui.add(
+                                                    egui::Label::new(rt)
+                                                        .truncate()
+                                                        .selectable(false),
+                                                );
                                             }
-                                            ui.add(
-                                                egui::Label::new(rt).truncate().selectable(false),
-                                            );
                                         },
                                     );
                                 });
@@ -938,23 +993,46 @@ pub fn render_pane(
                                 }
 
                                 if row_resp.clicked() {
-                                    actions.push(PaneViewAction::FocusPane(side));
-                                    if is_parent {
-                                        actions.push(PaneViewAction::GoParent(side));
-                                    } else {
-                                        actions.push(PaneViewAction::SelectRow {
-                                            side,
-                                            row: row_idx,
-                                            cmd_or_ctrl: click_cmd,
-                                            shift: click_shift,
-                                        });
+                                    if is_active
+                                        && !modal_open
+                                        && !in_archive
+                                        && !is_parent
+                                        && !click_cmd
+                                        && !click_shift
+                                        && !editing_this_row
+                                    {
+                                        let already_focused = (tab.selected_paths.len() == 1
+                                            && tab.selected_paths.contains(&entry.path))
+                                            || (tab.selected_paths.is_empty()
+                                                && tab.cursor_index == row_idx);
+                                        let clicked_name = pointer_pos
+                                            .is_some_and(|p| name_cell_rect.contains(p));
+                                        if already_focused && clicked_name {
+                                            actions.push(PaneViewAction::ScheduleInlineRename {
+                                                side,
+                                                tab_id: tab.id,
+                                                from: entry.path.clone(),
+                                                is_dir: entry.is_dir,
+                                                name: entry.name.clone(),
+                                            });
+                                        } else {
+                                            actions.push(PaneViewAction::CancelInlineRename);
+                                        }
+                                    } else if !editing_this_row {
+                                        actions.push(PaneViewAction::CancelInlineRename);
                                     }
+                                    actions.push(PaneViewAction::FocusPane(side));
+                                    actions.push(PaneViewAction::SelectRow {
+                                        side,
+                                        row: row_idx,
+                                        cmd_or_ctrl: click_cmd,
+                                        shift: click_shift,
+                                    });
                                 }
                                 if row_resp.double_clicked() {
+                                    actions.push(PaneViewAction::CancelInlineRename);
                                     actions.push(PaneViewAction::FocusPane(side));
-                                    if !is_parent {
-                                        actions.push(PaneViewAction::OpenRow(side, row_idx));
-                                    }
+                                    actions.push(PaneViewAction::OpenRow(side, row_idx));
                                 }
                                 if !modal_open && row_resp.secondary_clicked() {
                                     actions.push(PaneViewAction::FocusPane(side));
@@ -1538,7 +1616,28 @@ pub fn render_drag_overlay(
         }
     }
 
-    if let Some(target) = &drag.hovered_target {
+    if drag.hovered_favorites || drag.hovered_quick_apps {
+        let label = if drag.hovered_quick_apps {
+            "添加到应用直达"
+        } else {
+            "添加到个人收藏"
+        };
+        let hint_galley = painter.layout_no_wrap(
+            label.to_string(),
+            egui::FontId::proportional(11.5),
+            pal.accent_on_primary,
+        );
+        let pill_rect = egui::Rect::from_center_size(
+            anchor + egui::vec2(0.0, 29.0),
+            hint_galley.size() + egui::vec2(16.0, 8.0),
+        );
+        painter.rect_filled(pill_rect, egui::CornerRadius::same(10), pal.accent_primary);
+        painter.galley(
+            pill_rect.center() - hint_galley.size() * 0.5,
+            hint_galley,
+            pal.accent_on_primary,
+        );
+    } else if let Some(target) = &drag.hovered_target {
         let hint = match &target.folder_name {
             Some(name) => format!("拖放到: {name}"),
             None => "拖放到此目录".to_string(),

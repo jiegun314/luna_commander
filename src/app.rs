@@ -1,5 +1,5 @@
 use crate::io::archive::is_supported_archive;
-use crate::io::ops::validate_transfer_paths;
+use crate::io::ops::{validate_entry_name, validate_transfer_paths};
 use crate::io::preview::{DEFAULT_PREVIEW_MAX_BYTES, DEFAULT_PREVIEW_MAX_LINES};
 use crate::io::rename::{build_rename_plan, RenameOptions, RenameTarget};
 use crate::io::search::compute_jump_target;
@@ -14,7 +14,10 @@ use crate::state::persist::{
     MIN_FILE_LIST_FONT_SIZE,
 };
 use crate::state::tasks::TaskKind;
-use crate::state::{ActiveModal, AppState, DragDropState, PaneSide, UpdateStatus};
+use crate::state::{
+    is_app_launch_candidate, ActiveModal, AppState, DragDropState, InlineRenameState, PaneSide,
+    PendingInlineRename, UpdateStatus,
+};
 use crate::ui::dialogs::{render_modal, DialogAction};
 use crate::ui::function_bar::render_function_key_bar;
 use crate::ui::menu_bar::{render_icon_toolbar, render_main_menu_bar};
@@ -78,6 +81,7 @@ impl FileManagerApp {
                 });
             }
         }
+        worker.send(IoCommand::ReadNetworkInfo);
 
         Self {
             state,
@@ -301,6 +305,9 @@ impl FileManagerApp {
                 }
                 IoEvent::ActionError { message } => {
                     self.state.status_message = Some(message);
+                }
+                IoEvent::NetworkInfoLoaded(info) => {
+                    self.state.network_info = Some(info);
                 }
                 IoEvent::SearchBatch {
                     search_id,
@@ -1176,11 +1183,60 @@ impl FileManagerApp {
                     active: false,
                     started_at: None,
                     hovered_target: None,
+                    hovered_favorites: false,
+                    hovered_quick_apps: false,
                 });
             }
             PaneViewAction::SetDropHover(target) => {
                 if let Some(drag) = &mut self.state.drag_drop {
                     drag.hovered_target = Some(target);
+                }
+            }
+            PaneViewAction::ScheduleInlineRename {
+                side,
+                tab_id,
+                from,
+                is_dir,
+                name,
+            } => {
+                let trigger_at =
+                    std::time::Instant::now() + std::time::Duration::from_millis(380);
+                self.state.pending_inline_rename = Some(PendingInlineRename {
+                    pane: side,
+                    tab_id,
+                    from,
+                    is_dir,
+                    name,
+                    trigger_at,
+                });
+                ctx.request_repaint_after(std::time::Duration::from_millis(380));
+            }
+            PaneViewAction::CancelInlineRename => {
+                self.state.pending_inline_rename = None;
+                self.state.inline_rename = None;
+            }
+            PaneViewAction::CommitInlineRename => {
+                if let Some(rename) = self.state.inline_rename.take() {
+                    let old_name = rename
+                        .from
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    if rename.input.trim() != old_name {
+                        match validate_entry_name(&rename.input) {
+                            Ok(valid) => {
+                                self.worker.send(IoCommand::RenameEntry {
+                                    pane: rename.pane,
+                                    tab_id: rename.tab_id,
+                                    from: rename.from,
+                                    new_name: valid.to_string(),
+                                });
+                            }
+                            Err(msg) => {
+                                self.state.status_message = Some(msg);
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -1478,6 +1534,34 @@ impl eframe::App for FileManagerApp {
             self.state.preview.set_open(false);
         }
 
+        let (pointer_down, pointer_pos, esc_pressed) = ctx.input(|i| {
+            (
+                i.pointer.primary_down(),
+                i.pointer.interact_pos(),
+                i.key_pressed(egui::Key::Escape),
+            )
+        });
+        if modal_open || esc_pressed {
+            self.state.drag_drop = None;
+        } else if let Some(drag) = &mut self.state.drag_drop {
+            if !drag.active
+                && pointer_down
+                && let Some(pos) = pointer_pos
+            {
+                let dx = pos.x - drag.press_pos[0];
+                let dy = pos.y - drag.press_pos[1];
+                if dx.hypot(dy) >= 6.0 {
+                    drag.active = true;
+                    drag.started_at = Some(std::time::Instant::now());
+                }
+            }
+            if drag.active {
+                drag.hovered_target = None;
+                drag.hovered_favorites = false;
+                drag.hovered_quick_apps = false;
+            }
+        }
+
         let sidebar_actions = render_sidebar(ui, &mut self.state);
         for action in sidebar_actions {
             match action {
@@ -1495,6 +1579,34 @@ impl eframe::App for FileManagerApp {
                 }
                 SidebarAction::App(app_action) => {
                     self.dispatch_app_action(app_action, text_input_focused, &ctx);
+                }
+                SidebarAction::HoverFavoritesDrop => {
+                    if let Some(drag) = &mut self.state.drag_drop {
+                        drag.hovered_favorites = true;
+                    }
+                }
+                SidebarAction::RemoveFavorite(path) => {
+                    if self.state.sidebar.remove_favorite(&path) {
+                        self.mark_state_dirty();
+                        self.state.status_message = Some("已从个人收藏移除".to_string());
+                    }
+                }
+                SidebarAction::HoverQuickAppsDrop => {
+                    if let Some(drag) = &mut self.state.drag_drop {
+                        drag.hovered_quick_apps = true;
+                    }
+                }
+                SidebarAction::LaunchQuickApp(path) => {
+                    self.worker.send(IoCommand::OpenFile { path });
+                }
+                SidebarAction::RemoveQuickApp(path) => {
+                    if self.state.sidebar.remove_quick_app(&path) {
+                        self.mark_state_dirty();
+                        self.state.status_message = Some("已从应用直达移除".to_string());
+                    }
+                }
+                SidebarAction::RefreshNetworkInfo => {
+                    self.worker.send(IoCommand::ReadNetworkInfo);
                 }
             }
         }
@@ -1528,29 +1640,28 @@ impl eframe::App for FileManagerApp {
                         .archive_location
                         .is_some();
 
-                    let (pointer_down, pointer_pos, esc_pressed) = ctx.input(|i| {
-                        (
-                            i.pointer.primary_down(),
-                            i.pointer.interact_pos(),
-                            i.key_pressed(egui::Key::Escape),
-                        )
-                    });
-                    if modal_open || esc_pressed {
-                        self.state.drag_drop = None;
-                    } else if let Some(drag) = &mut self.state.drag_drop {
-                        if !drag.active
-                            && pointer_down
-                            && let Some(pos) = pointer_pos
+                    if let Some(pending) = &self.state.pending_inline_rename {
+                        if modal_open
+                            || active_side != pending.pane
+                            || self.state.pane(pending.pane).active_tab().id != pending.tab_id
                         {
-                            let dx = pos.x - drag.press_pos[0];
-                            let dy = pos.y - drag.press_pos[1];
-                            if dx.hypot(dy) >= 6.0 {
-                                drag.active = true;
-                                drag.started_at = Some(std::time::Instant::now());
+                            self.state.pending_inline_rename = None;
+                        } else {
+                            let now = std::time::Instant::now();
+                            if now >= pending.trigger_at {
+                                if let Some(p) = self.state.pending_inline_rename.take() {
+                                    self.state.inline_rename = Some(InlineRenameState {
+                                        pane: p.pane,
+                                        tab_id: p.tab_id,
+                                        from: p.from,
+                                        is_dir: p.is_dir,
+                                        input: p.name,
+                                        just_opened: true,
+                                    });
+                                }
+                            } else {
+                                ctx.request_repaint_after(pending.trigger_at - now);
                             }
-                        }
-                        if drag.active {
-                            drag.hovered_target = None;
                         }
                     }
 
@@ -1562,6 +1673,7 @@ impl eframe::App for FileManagerApp {
                                 ui,
                                 PaneSide::Left,
                                 &mut self.state.left_pane,
+                                &mut self.state.inline_rename,
                                 &PaneRenderConfig {
                                     is_active: active_side == PaneSide::Left,
                                     opp_in_archive: right_in_archive,
@@ -1587,6 +1699,7 @@ impl eframe::App for FileManagerApp {
                                 ui,
                                 PaneSide::Right,
                                 &mut self.state.right_pane,
+                                &mut self.state.inline_rename,
                                 &PaneRenderConfig {
                                     is_active: active_side == PaneSide::Right,
                                     opp_in_archive: left_in_archive,
@@ -1690,20 +1803,47 @@ impl eframe::App for FileManagerApp {
             if !pointer_down {
                 if let Some(drag) = self.state.drag_drop.take()
                     && drag.active
-                    && let Some(target) = drag.hovered_target
                 {
-                    let sources: Vec<std::path::PathBuf> =
-                        drag.items.into_iter().map(|i| i.path).collect();
-                    if let Err(msg) = validate_transfer_paths(&sources, &target.dir, false) {
-                        self.state.status_message = Some(msg);
-                    } else {
-                        self.state.modal = Some(ActiveModal::ConfirmDropTransfer {
-                            source_pane: drag.source_pane,
-                            source_tab_id: drag.source_tab_id,
-                            source_dir: drag.source_dir,
-                            target_dir: target.dir,
-                            sources,
-                        });
+                    if drag.hovered_quick_apps {
+                        let mut added = 0usize;
+                        for item in drag.items.into_iter().filter(is_app_launch_candidate) {
+                            if self.state.sidebar.add_quick_app(item.name, item.path) {
+                                added += 1;
+                            }
+                        }
+                        if added > 0 {
+                            self.mark_state_dirty();
+                            self.state.status_message = Some(format!("已添加 {added} 个应用到应用直达"));
+                        } else {
+                            self.state.status_message = Some("该应用已在应用直达中".to_string());
+                        }
+                    } else if drag.hovered_favorites {
+                        let mut added = 0usize;
+                        for item in drag.items.into_iter().filter(|i| i.is_dir) {
+                            if self.state.sidebar.add_favorite(item.name, item.path) {
+                                added += 1;
+                            }
+                        }
+                        if added > 0 {
+                            self.mark_state_dirty();
+                            self.state.status_message = Some(format!("已添加 {added} 个文件夹到个人收藏"));
+                        } else {
+                            self.state.status_message = Some("该文件夹已在个人收藏中".to_string());
+                        }
+                    } else if let Some(target) = drag.hovered_target {
+                        let sources: Vec<std::path::PathBuf> =
+                            drag.items.into_iter().map(|i| i.path).collect();
+                        if let Err(msg) = validate_transfer_paths(&sources, &target.dir, false) {
+                            self.state.status_message = Some(msg);
+                        } else {
+                            self.state.modal = Some(ActiveModal::ConfirmDropTransfer {
+                                source_pane: drag.source_pane,
+                                source_tab_id: drag.source_tab_id,
+                                source_dir: drag.source_dir,
+                                target_dir: target.dir,
+                                sources,
+                            });
+                        }
                     }
                 }
             } else if let Some(drag) = &self.state.drag_drop

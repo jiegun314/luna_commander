@@ -183,6 +183,11 @@ impl IoWorker {
                         } => {
                             let _ = save_state_to_dir(&config_dir, &snapshot);
                         }
+                        IoCommand::ReadNetworkInfo => {
+                            let info = platform::read_network_info();
+                            let _ = worker_event_tx.send(IoEvent::NetworkInfoLoaded(info));
+                            worker_ctx.request_repaint();
+                        }
                         IoCommand::LoadPreview {
                             request_id,
                             path,

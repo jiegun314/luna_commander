@@ -59,7 +59,7 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force -Path release-assets | Out-Null
           New-Item -ItemType Directory -Force -Path staging | Out-Null
-          Copy-Item target/release/tc-egui.exe staging/Luna-Commander.exe
+          Copy-Item target/release/Luna-Commander.exe staging/Luna-Commander.exe
           Compress-Archive -Path staging/Luna-Commander.exe -DestinationPath "release-assets/Luna-Commander-${{ github.ref_name }}-windows-x86_64.zip"
 
       - name: Upload Windows artifact

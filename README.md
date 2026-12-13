@@ -118,6 +118,17 @@ Prebuilt **macOS (`.app`)** and **Windows (`x86_64`)** archives are built automa
 
 ## Changelog
 
+### v0.1.10
+- **Added**:
+  - Drag-and-drop folders onto the left sidebar **个人收藏** (Favorites) section to pin them, with right-click `"从个人收藏移除"` and persistence (`PersistedAppState::favorites`).
+  - New **应用直达** (Quick Launch) sidebar section supporting dragging executables or macOS `.app` bundles as shortcut links (without copying/moving files), single-click launching, right-click removal, and persistence (`PersistedAppState::quick_apps`).
+  - **网络信息** (Network Info) card above the bottom theme divider in the left sidebar showing local IPv4 address, subnet mask, default gateway, and DNS servers (queried asynchronously on the background worker across macOS, Windows, and Linux, with manual refresh).
+  - Slow-click inline rename on already-selected filenames in the file list (`380ms` double-click guard), auto-selecting only the filename stem while keeping the extension unselected.
+- **Changed**:
+  - Set `item_spacing.y = 0.0` inside the file table to eliminate vertical hover dead zones between adjacent rows.
+  - Changed the `..` parent-directory row from single-click to double-click activation, matching standard folder opening behavior.
+  - Renamed the compiled binary target to `Luna-Commander` (`[[bin]]` in `Cargo.toml`, `package_macos_app.sh`, `Info.plist`, and `.github/workflows/release.yml`) and initialized macOS `NSProcessInfo` / `NSBundle` display name at startup so unbundled `cargo run` launches show `Luna-Commander` in the Dock instead of `tc-egui`.
+
 ### v0.1.9
 - **Added**:
   - Mouse drag-and-drop for single or multiple selected files/folders onto the opposite pane or any target folder row, with drop-target highlights, a multi-item gathering animation into a stacked cursor preview, and a release modal (`ActiveModal::ConfirmDropTransfer`) to choose **Copy**, **Move**, or **Cancel**.

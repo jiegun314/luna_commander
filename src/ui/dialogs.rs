@@ -1579,7 +1579,7 @@ fn surrender_current_focus(ctx: &egui::Context) {
 
 /// Computes character count of the stem for files (before the last `.ext`),
 /// or the full name for directories and dotfiles without an extra extension.
-fn initial_selection_char_len(name: &str, is_dir: bool) -> usize {
+pub fn initial_selection_char_len(name: &str, is_dir: bool) -> usize {
     if is_dir {
         return name.chars().count();
     }

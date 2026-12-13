@@ -8,7 +8,7 @@ cd "${REPO_ROOT}"
 export PATH="${HOME}/.cargo/bin:${PATH}"
 
 APP_NAME="${APP_NAME:-Luna Commander}"
-EXECUTABLE_NAME="${EXECUTABLE_NAME:-tc-egui}"
+EXECUTABLE_NAME="${EXECUTABLE_NAME:-Luna-Commander}"
 BUNDLE_IDENTIFIER="${BUNDLE_IDENTIFIER:-com.lunacommander.tc-egui}"
 CODESIGN_IDENTITY="${CODESIGN_IDENTITY:--}"
 TARGET=""

@@ -174,6 +174,30 @@ mod imp {
         }
     }
 
+    pub fn set_process_display_name() {
+        unsafe {
+            let name = NSString::from_str("Luna Commander");
+            let process_info: *mut AnyObject = msg_send![class!(NSProcessInfo), processInfo];
+            if !process_info.is_null() {
+                let _: () = msg_send![process_info, setProcessName: &*name];
+            }
+            let main_bundle: *mut AnyObject = msg_send![class!(NSBundle), mainBundle];
+            if !main_bundle.is_null() {
+                let info_dict: *mut AnyObject = msg_send![main_bundle, infoDictionary];
+                if !info_dict.is_null() {
+                    let can_set: bool =
+                        msg_send![info_dict, respondsToSelector: sel!(setObject:forKey:)];
+                    if can_set {
+                        let k_name = NSString::from_str("CFBundleName");
+                        let k_display = NSString::from_str("CFBundleDisplayName");
+                        let _: () = msg_send![info_dict, setObject: &*name, forKey: &*k_name];
+                        let _: () = msg_send![info_dict, setObject: &*name, forKey: &*k_display];
+                    }
+                }
+            }
+        }
+    }
+
     pub fn take_open_about() -> bool {
         OPEN_ABOUT_FLAG.swap(false, Ordering::AcqRel)
     }
@@ -186,6 +210,7 @@ mod imp {
 #[cfg(not(target_os = "macos"))]
 mod imp {
     pub fn install_once(_ctx: &egui::Context) {}
+    pub fn set_process_display_name() {}
     pub fn take_open_about() -> bool {
         false
     }
@@ -194,4 +219,4 @@ mod imp {
     }
 }
 
-pub use imp::{install_once, take_check_updates, take_open_about};
+pub use imp::{install_once, set_process_display_name, take_check_updates, take_open_about};
