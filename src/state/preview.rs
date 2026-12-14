@@ -1,5 +1,10 @@
-use crate::io::preview::PreviewContent;
+use crate::io::preview::{
+    DEFAULT_VIDEO_PREVIEW_MAX_WIDTH, PreviewContent, VideoFrameSlot, VideoPlaybackParams,
+};
+use crate::state::persist::PreviewSettings;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const PREVIEW_DEBOUNCE: Duration = Duration::from_millis(100);
@@ -132,6 +137,64 @@ impl ImageViewportState {
     }
 }
 
+/// Interactive streaming state for the built-in `ffmpeg` video preview player.
+pub struct VideoPlaybackState {
+    pub active_session_id: u64,
+    next_session_id: u64,
+    pub is_playing: bool,
+    pub position_ms: u64,
+    pub seek_dragging_ms: Option<u64>,
+    pub cancel_flag: Option<Arc<AtomicBool>>,
+    pub frame_slot: VideoFrameSlot,
+    pub stream_texture: Option<(u64, [usize; 2], egui::TextureHandle)>,
+    pub last_error: Option<String>,
+}
+
+impl Default for VideoPlaybackState {
+    fn default() -> Self {
+        Self {
+            active_session_id: 0,
+            next_session_id: 1,
+            is_playing: false,
+            position_ms: 0,
+            seek_dragging_ms: None,
+            cancel_flag: None,
+            frame_slot: Arc::new(Mutex::new(None)),
+            stream_texture: None,
+            last_error: None,
+        }
+    }
+}
+
+impl VideoPlaybackState {
+    /// Signals the background `ffmpeg` worker to stop without resetting timeline position.
+    pub fn stop_active_stream(&mut self) {
+        if let Some(flag) = self.cancel_flag.take() {
+            flag.store(true, Ordering::Relaxed);
+        }
+        self.is_playing = false;
+    }
+
+    /// Stops any active stream and clears timeline position and cached frame textures.
+    pub fn reset(&mut self) {
+        self.stop_active_stream();
+        self.active_session_id = 0;
+        self.position_ms = 0;
+        self.seek_dragging_ms = None;
+        self.stream_texture = None;
+        self.last_error = None;
+        if let Ok(mut slot) = self.frame_slot.lock() {
+            *slot = None;
+        }
+    }
+}
+
+impl Drop for VideoPlaybackState {
+    fn drop(&mut self) {
+        self.stop_active_stream();
+    }
+}
+
 /// State for the optional Quick View / Preview panel.
 pub struct PreviewState {
     pub is_open: bool,
@@ -143,9 +206,17 @@ pub struct PreviewState {
     debounce: Duration,
     pub is_loading: bool,
     pub show_line_numbers: bool,
+    pub markdown_raw_mode: bool,
     pub content: PreviewContent,
     pub image_texture: Option<(u64, egui::TextureHandle)>,
+    pub anim_textures: Option<(u64, Vec<egui::TextureHandle>)>,
+    pub anim_frame_idx: usize,
+    pub anim_last_tick: Option<Instant>,
+    pub anim_paused: bool,
+    pub image_lightbox: bool,
     pub image_viewport: ImageViewportState,
+    pub video_playback: VideoPlaybackState,
+    pub commonmark_cache: egui_commonmark::CommonMarkCache,
 }
 
 impl Default for PreviewState {
@@ -166,9 +237,17 @@ impl PreviewState {
             debounce: PREVIEW_DEBOUNCE,
             is_loading: false,
             show_line_numbers: true,
+            markdown_raw_mode: false,
             content: PreviewContent::Empty,
             image_texture: None,
+            anim_textures: None,
+            anim_frame_idx: 0,
+            anim_last_tick: None,
+            anim_paused: false,
+            image_lightbox: false,
             image_viewport: ImageViewportState::default(),
+            video_playback: VideoPlaybackState::default(),
+            commonmark_cache: egui_commonmark::CommonMarkCache::default(),
         }
     }
 
@@ -182,7 +261,14 @@ impl PreviewState {
             self.is_loading = false;
             self.content = PreviewContent::Empty;
             self.image_texture = None;
+            self.anim_textures = None;
+            self.anim_frame_idx = 0;
+            self.anim_last_tick = None;
+            self.anim_paused = false;
+            self.image_lightbox = false;
             self.image_viewport.reset();
+            self.video_playback.reset();
+            self.commonmark_cache = egui_commonmark::CommonMarkCache::default();
         }
     }
 
@@ -200,6 +286,7 @@ impl PreviewState {
                 self.content = PreviewContent::Empty;
                 self.image_texture = None;
                 self.image_viewport.reset();
+                self.video_playback.reset();
             }
             Some(p) => {
                 if self.current_path.as_ref() == Some(&p) && self.pending_path.is_none() {
@@ -235,16 +322,58 @@ impl PreviewState {
         self.active_request_id = id;
         self.current_path = Some(path.clone());
         self.is_loading = true;
+        self.video_playback.reset();
         Some((id, path))
     }
 
-    /// Applies a loaded preview only if `request_id` and `path` match the latest active request.
-    /// Returns `true` if applied, `false` if stale and discarded.
+    /// Immediately allocates a new preview request for `path` bypassing cursor debounce
+    /// (used for explicit Prev/Next image navigation and live settings reload).
+    pub fn request_immediate(&mut self, path: PathBuf) -> Option<(u64, PathBuf)> {
+        if !self.is_open {
+            return None;
+        }
+        self.pending_path = None;
+        self.pending_since = None;
+        let id = self.next_request_id;
+        self.next_request_id += 1;
+        self.active_request_id = id;
+        self.current_path = Some(path.clone());
+        self.is_loading = true;
+        self.video_playback.reset();
+        Some((id, path))
+    }
+
+    /// Forces an immediate reload of `current_path` (or `pending_path`) when preview settings change.
+    pub fn force_reload_current(&mut self) -> Option<(u64, PathBuf)> {
+        if !self.is_open {
+            return None;
+        }
+        let target = self
+            .pending_path
+            .take()
+            .or_else(|| self.current_path.clone())?;
+        self.request_immediate(target)
+    }
+
+    /// Applies a loaded preview using default `PreviewSettings`.
+    #[cfg(test)]
     pub fn apply_loaded(
         &mut self,
         request_id: u64,
         path: PathBuf,
         content: PreviewContent,
+    ) -> bool {
+        self.apply_loaded_with_settings(request_id, path, content, &PreviewSettings::default())
+    }
+
+    /// Applies a loaded preview only if `request_id` and `path` match the latest active request.
+    /// Returns `true` if applied, `false` if stale and discarded.
+    pub fn apply_loaded_with_settings(
+        &mut self,
+        request_id: u64,
+        path: PathBuf,
+        content: PreviewContent,
+        settings: &PreviewSettings,
     ) -> bool {
         if !self.is_open
             || request_id != self.active_request_id
@@ -254,9 +383,123 @@ impl PreviewState {
         }
         self.content = content;
         self.image_texture = None;
+        self.anim_textures = None;
+        self.anim_frame_idx = 0;
+        self.anim_last_tick = None;
+        self.anim_paused = !settings.image_auto_play_anim;
+        if !matches!(self.content, PreviewContent::Image { .. }) {
+            self.image_lightbox = false;
+        }
         self.image_viewport.reset();
+        self.video_playback.reset();
         self.is_loading = false;
         true
+    }
+
+    /// Starts (or seeks & restarts) a background video playback session using default settings.
+    #[cfg(test)]
+    pub fn start_video_session(
+        &mut self,
+        start_ms: u64,
+    ) -> Option<(VideoPlaybackParams, Arc<AtomicBool>, VideoFrameSlot)> {
+        self.start_video_session_with_settings(start_ms, &PreviewSettings::default())
+    }
+
+    /// Starts (or seeks & restarts) a background video playback session from `start_ms`.
+    pub fn start_video_session_with_settings(
+        &mut self,
+        start_ms: u64,
+        settings: &PreviewSettings,
+    ) -> Option<(VideoPlaybackParams, Arc<AtomicBool>, VideoFrameSlot)> {
+        let path = self.current_path.clone()?;
+        let PreviewContent::Video {
+            ffmpeg_available,
+            ref metadata,
+            ref poster,
+            ..
+        } = self.content
+        else {
+            return None;
+        };
+        if !ffmpeg_available {
+            return None;
+        }
+
+        self.video_playback.stop_active_stream();
+        if let Ok(mut slot) = self.video_playback.frame_slot.lock() {
+            *slot = None;
+        }
+
+        let clamped_start = match metadata.duration_ms {
+            Some(dur) if dur > 0 && start_ms >= dur => 0,
+            _ => start_ms,
+        };
+
+        let session_id = self.video_playback.next_session_id;
+        self.video_playback.next_session_id += 1;
+        self.video_playback.active_session_id = session_id;
+        self.video_playback.is_playing = true;
+        self.video_playback.position_ms = clamped_start;
+        self.video_playback.last_error = None;
+
+        let (src_width, src_height) = match (metadata.width, metadata.height) {
+            (Some(w), Some(h)) if w > 0 && h > 0 => {
+                // If poster was auto-rotated by ffmpeg and disagrees on landscape/portrait orientation, trust poster.
+                if let Some(p) = poster
+                    && p.width > 0
+                    && p.height > 0
+                    && (p.width > p.height) != (w > h)
+                {
+                    (p.width, p.height)
+                } else {
+                    (w, h)
+                }
+            }
+            _ => poster
+                .as_ref()
+                .map(|p| (p.width, p.height))
+                .unwrap_or((DEFAULT_VIDEO_PREVIEW_MAX_WIDTH, 360)),
+        };
+
+        let max_fps = settings.video_target_fps.clamp(8, 30);
+        let target_fps = metadata
+            .fps_tenths
+            .map(|t| (t / 10).clamp(8, max_fps))
+            .unwrap_or(max_fps);
+
+        let cancel_flag = Arc::new(AtomicBool::new(false));
+        self.video_playback.cancel_flag = Some(cancel_flag.clone());
+        let frame_slot = self.video_playback.frame_slot.clone();
+
+        let params = VideoPlaybackParams {
+            session_id,
+            path,
+            start_ms: clamped_start,
+            src_width,
+            src_height,
+            max_width: settings.video_max_dimension.clamp(320, 1_280),
+            target_fps,
+            custom_ffmpeg_dir: settings.ffmpeg_custom_dir.clone(),
+        };
+
+        Some((params, cancel_flag, frame_slot))
+    }
+
+    /// Pauses any active video playback session immediately.
+    pub fn pause_video_session(&mut self) {
+        self.video_playback.stop_active_stream();
+    }
+
+    /// Handles completion of a background video playback session if `session_id` matches.
+    pub fn on_video_playback_finished(&mut self, session_id: u64, error: Option<String>) {
+        if self.video_playback.active_session_id != session_id {
+            return;
+        }
+        self.video_playback.is_playing = false;
+        self.video_playback.cancel_flag = None;
+        if let Some(err) = error {
+            self.video_playback.last_error = Some(err);
+        }
     }
 }
 
@@ -383,5 +626,57 @@ mod tests {
         vp.pan_by(egui::vec2(-2.0, 18.0), img, view);
         assert!((vp.pan.x - (pan_before.x + 10.0)).abs() < 1e-4);
         assert!((vp.pan.y - (pan_before.y + 10.0)).abs() < 1e-4);
+    }
+
+    #[test]
+    fn video_session_lifecycle_cancels_previous_stream_on_seek_and_close() {
+        use crate::io::preview::VideoMetadata;
+
+        let mut preview = PreviewState::new();
+        preview.set_open(true);
+        let t0 = Instant::now();
+        let path = PathBuf::from("/tmp/demo.mp4");
+        preview.on_cursor_path(Some(path.clone()), t0);
+        let (req_id, _) = preview
+            .take_ready_request(t0 + Duration::from_millis(200))
+            .expect("ready");
+
+        preview.apply_loaded(
+            req_id,
+            path,
+            PreviewContent::Video {
+                file_size: 1024,
+                ffmpeg_available: true,
+                metadata: VideoMetadata {
+                    duration_ms: Some(10_000),
+                    width: Some(1280),
+                    height: Some(720),
+                    fps_tenths: Some(250),
+                    ..Default::default()
+                },
+                poster: None,
+                note: None,
+            },
+        );
+
+        let (p1, flag1, _) = preview.start_video_session(2_000).expect("session 1");
+        assert_eq!(p1.start_ms, 2_000);
+        assert!(preview.video_playback.is_playing);
+        assert!(!flag1.load(Ordering::Relaxed));
+
+        // Seeking / starting a new session cancels flag1 immediately and wraps past duration to 0.
+        let (p2, flag2, _) = preview.start_video_session(12_000).expect("session 2");
+        assert!(flag1.load(Ordering::Relaxed));
+        assert!(!flag2.load(Ordering::Relaxed));
+        assert_eq!(p2.start_ms, 0);
+
+        // Stale session finished event is ignored.
+        preview.on_video_playback_finished(p1.session_id, None);
+        assert!(preview.video_playback.is_playing);
+
+        // Closing panel cancels active stream.
+        preview.set_open(false);
+        assert!(flag2.load(Ordering::Relaxed));
+        assert!(!preview.video_playback.is_playing);
     }
 }

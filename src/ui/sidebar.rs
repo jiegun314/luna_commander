@@ -58,8 +58,8 @@ pub fn render_sidebar(ui: &mut egui::Ui, state: &mut AppState) -> Vec<SidebarAct
 
     egui::Panel::left("luna_nav_sidebar")
         .resizable(true)
-        .default_size(190.0)
-        .min_size(150.0)
+        .default_size(196.0)
+        .min_size(168.0)
         .max_size(300.0)
         .show(ui, |ui| {
             // Header: icon + "导航" + collapse button "<" (vertically centered between top edge and divider)
@@ -117,156 +117,184 @@ pub fn render_sidebar(ui: &mut egui::Ui, state: &mut AppState) -> Vec<SidebarAct
             }
             ui.add_space(2.0);
 
-            let footer_height = 96.0;
-            let network_height = 104.0;
-            let scroll_height = (ui.available_height() - footer_height - network_height).max(60.0);
+            // Dock the Network Info card + bottom utility links at the bottom of the sidebar first
+            // so `egui::Panel::bottom` reserves their exact measured height without ever overflowing
+            // `Panel::left` into the bottom `function_key_bar`.
+            let footer_id = egui::Id::new("luna_sidebar_footer");
+            let prev_footer_h = egui::containers::panel::PanelState::load(ui.ctx(), footer_id)
+                .map(|s| s.outer_rect.height());
 
-            ui.allocate_ui_with_layout(
-                egui::vec2(ui.available_width(), scroll_height),
-                egui::Layout::top_down(Align::Min),
-                |ui| {
-                    egui::ScrollArea::vertical()
-                        .id_salt("sidebar_scroll")
-                        .auto_shrink([false, false])
-                        .show(ui, |ui| {
-                            render_section(
-                                ui,
-                                "快捷导航",
-                                &mut state.sidebar.quick_expanded,
-                                &state.sidebar.sections.quick_access,
-                                active_path.as_deref(),
-                                modal_open,
-                                false,
-                                pal.accent_primary,
-                                &mut actions,
-                            );
-                            ui.add_space(4.0);
-                            let can_drop_favorites = state
-                                .drag_drop
-                                .as_ref()
-                                .is_some_and(|d| d.active && d.items.iter().any(|i| i.is_dir));
-                            let pointer_pos = ui.input(|i| i.pointer.interact_pos());
-                            let fav_scope = ui.scope(|ui| {
+            let footer_resp = egui::Panel::bottom(footer_id)
+                .resizable(false)
+                .show_separator_line(false)
+                .default_size(230.0)
+                .frame(egui::Frame::NONE.inner_margin(egui::Margin {
+                    left: 0,
+                    right: 0,
+                    top: 4,
+                    bottom: 2,
+                }))
+                .show(ui, |ui| {
+                    render_network_info_card(
+                        ui,
+                        state.network_info.as_ref(),
+                        modal_open,
+                        &pal,
+                        &mut actions,
+                    );
+                    ui.add_space(2.0);
+                    ui.separator();
+
+                    let theme_icon = match state.preferences.theme_mode {
+                        ThemeMode::Dark => Icon::Sun,
+                        ThemeMode::Light => Icon::Moon,
+                    };
+                    for (icon, label, app_action) in [
+                        (theme_icon, "切换主题", AppAction::ToggleTheme),
+                        (Icon::Keyboard, "快捷键速查", AppAction::OpenShortcutsHelp),
+                        (Icon::Info, "关于", AppAction::OpenAbout),
+                    ] {
+                        let job = icon_label_job(icon, 16.0, label, 13.5);
+                        if ui
+                            .add_enabled(!modal_open, egui::Button::selectable(false, job))
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .clicked()
+                        {
+                            actions.push(SidebarAction::App(app_action));
+                        }
+                    }
+                });
+
+            let measured_footer_h = footer_resp.response.rect.height();
+            if prev_footer_h.is_none_or(|h| (h - measured_footer_h).abs() > 0.5) {
+                ui.ctx().request_repaint();
+            }
+
+            let scroll_rect = ui.available_rect_before_wrap();
+            if scroll_rect.height() > 1.0 {
+                ui.scope_builder(
+                    egui::UiBuilder::new()
+                        .max_rect(scroll_rect)
+                        .layout(egui::Layout::top_down(Align::Min)),
+                    |ui| {
+                        ui.set_clip_rect(scroll_rect.intersect(ui.clip_rect()));
+                        egui::ScrollArea::vertical()
+                            .id_salt("sidebar_scroll")
+                            .auto_shrink([false, false])
+                            .max_height(scroll_rect.height())
+                            .show(ui, |ui| {
                                 render_section(
                                     ui,
-                                    "个人收藏",
-                                    &mut state.sidebar.favorites_expanded,
-                                    &state.sidebar.sections.favorites,
+                                    "快捷导航",
+                                    &mut state.sidebar.quick_expanded,
+                                    &state.sidebar.sections.quick_access,
                                     active_path.as_deref(),
                                     modal_open,
-                                    true,
+                                    false,
                                     pal.accent_primary,
                                     &mut actions,
                                 );
-                                if state.sidebar.sections.favorites.is_empty()
-                                    && state.sidebar.favorites_expanded
+                                ui.add_space(4.0);
+                                let can_drop_favorites = state
+                                    .drag_drop
+                                    .as_ref()
+                                    .is_some_and(|d| d.active && d.items.iter().any(|i| i.is_dir));
+                                let pointer_pos = ui.input(|i| i.pointer.interact_pos());
+                                let fav_scope = ui.scope(|ui| {
+                                    render_section(
+                                        ui,
+                                        "个人收藏",
+                                        &mut state.sidebar.favorites_expanded,
+                                        &state.sidebar.sections.favorites,
+                                        active_path.as_deref(),
+                                        modal_open,
+                                        true,
+                                        pal.accent_primary,
+                                        &mut actions,
+                                    );
+                                    if state.sidebar.sections.favorites.is_empty()
+                                        && state.sidebar.favorites_expanded
+                                    {
+                                        ui.horizontal(|ui| {
+                                            ui.add_space(12.0);
+                                            ui.label(
+                                                egui::RichText::new("拖动文件夹到此处收藏")
+                                                    .size(12.0)
+                                                    .color(pal.text_secondary),
+                                            );
+                                        });
+                                    }
+                                });
+                                if can_drop_favorites
+                                    && pointer_pos
+                                        .is_some_and(|p| fav_scope.response.rect.contains(p))
                                 {
-                                    ui.horizontal(|ui| {
-                                        ui.add_space(12.0);
-                                        ui.label(
-                                            egui::RichText::new("拖动文件夹到此处收藏")
-                                                .size(12.0)
-                                                .color(pal.text_secondary),
-                                        );
-                                    });
+                                    let r = fav_scope.response.rect.expand2(egui::vec2(2.0, 2.0));
+                                    ui.painter().rect_filled(
+                                        r,
+                                        egui::CornerRadius::same(6),
+                                        pal.accent_primary.gamma_multiply(0.10),
+                                    );
+                                    ui.painter().rect_stroke(
+                                        r,
+                                        egui::CornerRadius::same(6),
+                                        egui::Stroke::new(1.5, pal.accent_primary),
+                                        egui::StrokeKind::Inside,
+                                    );
+                                    actions.push(SidebarAction::HoverFavoritesDrop);
                                 }
-                            });
-                            if can_drop_favorites
-                                && pointer_pos.is_some_and(|p| fav_scope.response.rect.contains(p))
-                            {
-                                let r = fav_scope.response.rect.expand2(egui::vec2(2.0, 2.0));
-                                ui.painter().rect_filled(
-                                    r,
-                                    egui::CornerRadius::same(6),
-                                    pal.accent_primary.gamma_multiply(0.10),
+                                ui.add_space(4.0);
+                                let can_drop_quick_apps = state.drag_drop.as_ref().is_some_and(
+                                    |d| d.active && d.items.iter().any(is_app_launch_candidate),
                                 );
-                                ui.painter().rect_stroke(
-                                    r,
-                                    egui::CornerRadius::same(6),
-                                    egui::Stroke::new(1.5, pal.accent_primary),
-                                    egui::StrokeKind::Inside,
-                                );
-                                actions.push(SidebarAction::HoverFavoritesDrop);
-                            }
-                            ui.add_space(4.0);
-                            let can_drop_quick_apps = state
-                                .drag_drop
-                                .as_ref()
-                                .is_some_and(|d| d.active && d.items.iter().any(is_app_launch_candidate));
-                            let quick_apps_scope = ui.scope(|ui| {
-                                render_quick_apps_section(
+                                let quick_apps_scope = ui.scope(|ui| {
+                                    render_quick_apps_section(
+                                        ui,
+                                        &mut state.sidebar.quick_apps_expanded,
+                                        &state.sidebar.quick_apps,
+                                        modal_open,
+                                        pal.accent_primary,
+                                        pal.text_secondary,
+                                        &mut actions,
+                                    );
+                                });
+                                if can_drop_quick_apps
+                                    && pointer_pos.is_some_and(|p| {
+                                        quick_apps_scope.response.rect.contains(p)
+                                    })
+                                {
+                                    let r = quick_apps_scope
+                                        .response
+                                        .rect
+                                        .expand2(egui::vec2(2.0, 2.0));
+                                    ui.painter().rect_filled(
+                                        r,
+                                        egui::CornerRadius::same(6),
+                                        pal.accent_primary.gamma_multiply(0.10),
+                                    );
+                                    ui.painter().rect_stroke(
+                                        r,
+                                        egui::CornerRadius::same(6),
+                                        egui::Stroke::new(1.5, pal.accent_primary),
+                                        egui::StrokeKind::Inside,
+                                    );
+                                    actions.push(SidebarAction::HoverQuickAppsDrop);
+                                }
+                                ui.add_space(4.0);
+                                render_section(
                                     ui,
-                                    &mut state.sidebar.quick_apps_expanded,
-                                    &state.sidebar.quick_apps,
+                                    "位置",
+                                    &mut state.sidebar.locations_expanded,
+                                    &state.sidebar.sections.locations,
+                                    active_path.as_deref(),
                                     modal_open,
+                                    false,
                                     pal.accent_primary,
-                                    pal.text_secondary,
                                     &mut actions,
                                 );
                             });
-                            if can_drop_quick_apps
-                                && pointer_pos
-                                    .is_some_and(|p| quick_apps_scope.response.rect.contains(p))
-                            {
-                                let r = quick_apps_scope.response.rect.expand2(egui::vec2(2.0, 2.0));
-                                ui.painter().rect_filled(
-                                    r,
-                                    egui::CornerRadius::same(6),
-                                    pal.accent_primary.gamma_multiply(0.10),
-                                );
-                                ui.painter().rect_stroke(
-                                    r,
-                                    egui::CornerRadius::same(6),
-                                    egui::Stroke::new(1.5, pal.accent_primary),
-                                    egui::StrokeKind::Inside,
-                                );
-                                actions.push(SidebarAction::HoverQuickAppsDrop);
-                            }
-                            ui.add_space(4.0);
-                            render_section(
-                                ui,
-                                "位置",
-                                &mut state.sidebar.locations_expanded,
-                                &state.sidebar.sections.locations,
-                                active_path.as_deref(),
-                                modal_open,
-                                false,
-                                pal.accent_primary,
-                                &mut actions,
-                            );
-                        });
-                },
-            );
-
-            ui.add_space(4.0);
-            render_network_info_card(
-                ui,
-                state.network_info.as_ref(),
-                modal_open,
-                &pal,
-                &mut actions,
-            );
-            ui.add_space(2.0);
-            ui.separator();
-
-            // Bottom pinned utility links
-            let theme_icon = match state.preferences.theme_mode {
-                ThemeMode::Dark => Icon::Sun,
-                ThemeMode::Light => Icon::Moon,
-            };
-            for (icon, label, app_action) in [
-                (theme_icon, "切换主题", AppAction::ToggleTheme),
-                (Icon::Keyboard, "快捷键速查", AppAction::OpenShortcutsHelp),
-                (Icon::Info, "关于", AppAction::OpenAbout),
-            ] {
-                let job = icon_label_job(icon, 16.0, label, 13.5);
-                if ui
-                    .add_enabled(!modal_open, egui::Button::selectable(false, job))
-                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                    .clicked()
-                {
-                    actions.push(SidebarAction::App(app_action));
-                }
+                    },
+                );
             }
         });
 
@@ -467,4 +495,72 @@ fn render_network_info_card(
                 });
             }
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::fonts::build_font_definitions;
+    use crate::ui::function_bar::render_function_key_bar;
+    use crate::ui::menu_bar::{render_icon_toolbar, render_main_menu_bar};
+
+    #[test]
+    fn sidebar_never_overflows_into_bottom_function_key_bar() {
+        let ctx = egui::Context::default();
+        ctx.set_fonts(build_font_definitions(&[]));
+        let mut state = AppState::new(PathBuf::from("/tmp"), PathBuf::from("/tmp"));
+
+        for screen_size in [egui::vec2(1280.0, 800.0), egui::vec2(1024.0, 520.0)] {
+            for frame_idx in 0..3 {
+                let raw_input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, screen_size)),
+                    ..Default::default()
+                };
+                let mut out = ctx.run_ui(raw_input, |ui| {
+                    let _ = render_main_menu_bar(ui, &state, false);
+                    let _ = render_icon_toolbar(ui, &state, false);
+                    let _ = render_function_key_bar(ui, &state, false);
+                    let _ = render_sidebar(ui, &mut state);
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        ui.label("panes");
+                    });
+                });
+                out.textures_delta.clear();
+
+                let sidebar_rect = egui::containers::panel::PanelState::load(
+                    &ctx,
+                    egui::Id::new("luna_nav_sidebar"),
+                )
+                .expect("sidebar PanelState")
+                .outer_rect;
+                let fn_bar_rect = egui::containers::panel::PanelState::load(
+                    &ctx,
+                    egui::Id::new("function_key_bar"),
+                )
+                .expect("function_key_bar PanelState")
+                .outer_rect;
+                let footer_rect = egui::containers::panel::PanelState::load(
+                    &ctx,
+                    egui::Id::new("luna_sidebar_footer"),
+                )
+                .expect("sidebar footer PanelState")
+                .outer_rect;
+
+                assert!(
+                    sidebar_rect.min.x >= -0.5,
+                    "frame {frame_idx}: sidebar min.x shifted negative: {sidebar_rect:?}"
+                );
+                assert!(
+                    sidebar_rect.max.y <= fn_bar_rect.min.y + 0.5,
+                    "frame {frame_idx}: sidebar ({sidebar_rect:?}) overflowed into function_key_bar ({fn_bar_rect:?})"
+                );
+                if frame_idx >= 1 {
+                    assert!(
+                        footer_rect.max.y <= sidebar_rect.max.y + 0.5,
+                        "frame {frame_idx}: sidebar footer ({footer_rect:?}) overflowed sidebar ({sidebar_rect:?})"
+                    );
+                }
+            }
+        }
+    }
 }

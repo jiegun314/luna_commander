@@ -118,6 +118,18 @@ Prebuilt **macOS (`.app`)** and **Windows (`x86_64`)** archives are built automa
 
 ## Changelog
 
+### v0.1.11
+- **Added**:
+  - Modularized built-in preview & media architecture (`src/io/preview/`):
+    - **Markdown Rendering (`egui_commonmark`)**: Rich CommonMark/GFM preview for `.md` / `.markdown` files with a toolbar `Raw` toggle to switch between rendered view and line-numbered source view, plus UTF-8 multi-byte character boundary-safe truncation.
+    - **Enhanced Image Viewer & EXIF (`kamadak-exif`)**: Extracts camera make/model, lens, focal length, aperture, shutter speed, ISO, and capture date; auto-rotates images according to EXIF `Orientation`; plays animated GIF and WebP frames via scheduled `request_repaint_after`; supports previous/next image navigation in the active directory and a full-window Lightbox overlay (`Esc` to close, `Left`/`Right` to switch, `Space` to pause/resume animation).
+    - **Audio Metadata & Cover Art (`lofty`)**: Extracts format, title, artist, album, track, year, genre, millisecond-accurate duration, bitrate, sample rate, channels, bit depth, and embedded front cover art across MP3, FLAC, WAV, OGG, Opus, M4A, AAC, AIFF, WavPack, APE, and Musepack.
+    - **Video Metadata & Fast Playback Preview (`ffprobe` / `ffmpeg`)**: Extracts container, display resolution (accounting for portrait rotation tags), duration, bitrate, video/audio codecs, and frame rate; captures poster thumbnails and supports low-overhead silent streaming playback with play/pause, timeline seeking, one-click system player launch, MPEG-TS vs TypeScript `.ts` header disambiguation, and graceful fallback when `ffmpeg` is not installed.
+  - **Preview & Media Settings Modal** (`选项 (Configuration)` → `预览与媒体模块设置...`, quick module toggle submenu, and Preview panel header button) with full persistence in `state.json` (`PreviewSettings`), including custom `ffmpeg` directory configuration and live tool detection.
+- **Fixed**:
+  - Fixed left navigation sidebar vertical height overflow that clipped bottom utility links (`快捷键速查` / `关于`) and caused the sidebar separator/resize line to extend across the bottom `F3 预览` function bar button.
+  - Fixed horizontal/vertical hover jitter in the Preview & Media Settings modal by locking option pill stroke geometry across inactive/hovered/selected states and stabilizing scroll content width.
+
 ### v0.1.10
 - **Added**:
   - Drag-and-drop folders onto the left sidebar **个人收藏** (Favorites) section to pin them, with right-click `"从个人收藏移除"` and persistence (`PersistedAppState::favorites`).

@@ -11,11 +11,11 @@ pub mod worker;
 
 use crate::io::archive::ExtractSummary;
 use crate::io::ops::{TransferSummary, TrashSummary};
-use crate::io::preview::PreviewContent;
+use crate::io::preview::{PreviewContent, VideoFrameSlot, VideoPlaybackParams};
 use crate::io::rename::{BatchRenameSummary, RenamePlan};
 use crate::io::search::{SearchResultItem, SearchSummary};
 use crate::io::updater::{PreparedUpdate, ReleaseInfo};
-use crate::state::persist::PersistedAppState;
+use crate::state::persist::{PersistedAppState, PreviewSettings};
 use crate::state::PaneSide;
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -161,8 +161,7 @@ pub enum IoCommand {
     LoadPreview {
         request_id: u64,
         path: PathBuf,
-        max_bytes: usize,
-        max_lines: usize,
+        settings: PreviewSettings,
     },
     BatchRename {
         pane: PaneSide,
@@ -186,6 +185,11 @@ pub enum IoCommand {
         cancel_flag: Arc<AtomicBool>,
     },
     ReadNetworkInfo,
+    StartVideoPlayback {
+        params: VideoPlaybackParams,
+        cancel_flag: Arc<AtomicBool>,
+        frame_slot: VideoFrameSlot,
+    },
 }
 
 /// Events emitted by the background I/O worker back to the UI thread.
@@ -258,6 +262,10 @@ pub enum IoEvent {
         request_id: u64,
         path: PathBuf,
         content: PreviewContent,
+    },
+    VideoPlaybackFinished {
+        session_id: u64,
+        error: Option<String>,
     },
     BatchRenameFinished {
         pane: PaneSide,

@@ -357,6 +357,67 @@ pub fn render_main_menu_bar(
                     state.preview.is_open,
                     &mut triggered,
                 );
+                menu_action(
+                    ui,
+                    state,
+                    text_input_focused,
+                    AppAction::OpenPreviewSettings,
+                    "预览与媒体模块设置...",
+                    &mut triggered,
+                );
+                ui.menu_button(
+                    icon_label_job(Icon::Eye, 16.0, "预览模块快捷开关", 13.5),
+                    |ui| {
+                        ui.spacing_mut().item_spacing.y = 6.0;
+                        ui.spacing_mut().button_padding = egui::vec2(8.0, 5.0);
+                        menu_check(
+                            ui,
+                            state,
+                            text_input_focused,
+                            AppAction::TogglePreviewImage,
+                            "图片浏览与 EXIF 提取",
+                            state.preview_settings.image_enabled,
+                            &mut triggered,
+                        );
+                        menu_check(
+                            ui,
+                            state,
+                            text_input_focused,
+                            AppAction::TogglePreviewMarkdown,
+                            "Markdown 富文本渲染",
+                            state.preview_settings.markdown_enabled,
+                            &mut triggered,
+                        );
+                        menu_check(
+                            ui,
+                            state,
+                            text_input_focused,
+                            AppAction::TogglePreviewAudio,
+                            "音频信息与封面预览",
+                            state.preview_settings.audio_enabled,
+                            &mut triggered,
+                        );
+                        menu_check(
+                            ui,
+                            state,
+                            text_input_focused,
+                            AppAction::TogglePreviewVideo,
+                            "视频信息与快速预览",
+                            state.preview_settings.video_enabled,
+                            &mut triggered,
+                        );
+                        ui.separator();
+                        menu_action(
+                            ui,
+                            state,
+                            text_input_focused,
+                            AppAction::OpenPreviewSettings,
+                            "更多详细参数设置...",
+                            &mut triggered,
+                        );
+                    },
+                );
+                ui.separator();
                 menu_check(
                     ui,
                     state,

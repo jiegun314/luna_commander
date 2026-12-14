@@ -1,5 +1,5 @@
 use crate::io::archive::{extract_archive_entries, read_archive_dir};
-use crate::io::preview::load_preview;
+use crate::io::preview::{load_preview_with_settings, run_video_stream};
 use crate::io::rename::execute_batch_rename;
 use crate::io::search::{run_search, SearchParams};
 use crate::io::watcher::DirWatcherHandle;
@@ -191,10 +191,9 @@ impl IoWorker {
                         IoCommand::LoadPreview {
                             request_id,
                             path,
-                            max_bytes,
-                            max_lines,
+                            settings,
                         } => {
-                            let content = load_preview(&path, max_bytes, max_lines);
+                            let content = load_preview_with_settings(&path, &settings);
                             let _ = worker_event_tx.send(IoEvent::PreviewLoaded {
                                 request_id,
                                 path,
@@ -380,6 +379,29 @@ impl IoWorker {
             }
             IoCommand::SyncWatchedDirs { dirs } => {
                 self.dir_watcher.sync_dirs(dirs);
+            }
+            IoCommand::StartVideoPlayback {
+                params,
+                cancel_flag,
+                frame_slot,
+            } => {
+                let event_tx = self.event_tx.clone();
+                let ctx = self.ctx.clone();
+                let session_id = params.session_id;
+                let _ = std::thread::Builder::new()
+                    .name(format!("luna-video-{session_id}"))
+                    .spawn(move || {
+                        let res = run_video_stream(&params, &cancel_flag, &frame_slot, || {
+                            ctx.request_repaint();
+                        });
+                        if !cancel_flag.load(std::sync::atomic::Ordering::Relaxed) {
+                            let _ = event_tx.send(IoEvent::VideoPlaybackFinished {
+                                session_id,
+                                error: res.err(),
+                            });
+                            ctx.request_repaint();
+                        }
+                    });
             }
             IoCommand::ExtractArchive {
                 task_id,

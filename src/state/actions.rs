@@ -37,6 +37,11 @@ pub enum AppAction {
     SortBy(SortColumn),
     ToggleConfirmTrash,
     ToggleAutoSilentUpdate,
+    OpenPreviewSettings,
+    TogglePreviewImage,
+    TogglePreviewMarkdown,
+    TogglePreviewAudio,
+    TogglePreviewVideo,
     SaveWorkspaceNow,
     ResetColumnWidths,
     CopySelectedPathsToClipboard,
@@ -114,6 +119,11 @@ pub fn can_execute_for_tab(
         | AppAction::SortBy(_)
         | AppAction::ToggleConfirmTrash
         | AppAction::ToggleAutoSilentUpdate
+        | AppAction::OpenPreviewSettings
+        | AppAction::TogglePreviewImage
+        | AppAction::TogglePreviewMarkdown
+        | AppAction::TogglePreviewAudio
+        | AppAction::TogglePreviewVideo
         | AppAction::SaveWorkspaceNow
         | AppAction::ResetColumnWidths
         | AppAction::OpenShortcutsHelp

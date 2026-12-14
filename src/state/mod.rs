@@ -10,7 +10,9 @@ use crate::io::rename::{RenameOptions, RenamePlan, RenameTarget};
 use crate::io::updater::{PreparedUpdate, ReleaseInfo};
 use crate::io::FileConflict;
 use pane::PaneState;
-use persist::{build_pane_from_persisted, ColumnWidths, PersistedAppState, Preferences};
+use persist::{
+    build_pane_from_persisted, ColumnWidths, PersistedAppState, Preferences, PreviewSettings,
+};
 use preview::PreviewState;
 use search::SearchState;
 use std::collections::{HashSet, VecDeque};
@@ -179,6 +181,10 @@ pub enum ActiveModal {
     },
     ShortcutsHelp,
     About,
+    PreviewSettings {
+        draft: PreviewSettings,
+        ffmpeg_status: String,
+    },
 }
 
 /// UI state for the collapsible left navigation sidebar.
@@ -287,6 +293,7 @@ pub struct AppState {
     pub column_reset_epoch: u64,
     pub last_window_size: Option<(i32, i32)>,
     pub preferences: Preferences,
+    pub preview_settings: PreviewSettings,
     pub status_message: Option<String>,
     pub update_status: UpdateStatus,
     pub update_mirror_input: String,
@@ -317,6 +324,7 @@ impl AppState {
             column_reset_epoch: 0,
             last_window_size: None,
             preferences: Preferences::default(),
+            preview_settings: PreviewSettings::default(),
             status_message: None,
             update_status: UpdateStatus::Idle,
             update_mirror_input: String::new(),
@@ -361,6 +369,9 @@ impl AppState {
                 path: a.path.clone(),
             })
             .collect();
+        let preview_settings = persisted.preview_settings.clone().clamped();
+        let mut preview = PreviewState::new();
+        preview.markdown_raw_mode = !preview_settings.markdown_default_rendered;
         Self {
             left_pane,
             right_pane,
@@ -369,12 +380,13 @@ impl AppState {
             conflict_queue: VecDeque::new(),
             tasks: TaskRegistry::new(),
             search: SearchState::new(),
-            preview: PreviewState::new(),
+            preview,
             sidebar,
             column_widths: persisted.column_widths.clamped(),
             column_reset_epoch: 0,
             last_window_size: None,
             preferences: persisted.preferences.clamped(),
+            preview_settings,
             status_message: warning,
             update_status: UpdateStatus::Idle,
             update_mirror_input: String::new(),

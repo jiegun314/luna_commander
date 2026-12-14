@@ -222,6 +222,105 @@ impl Preferences {
     }
 }
 
+/// Configurable parameters for the 4 built-in preview & media modules
+/// (Image/EXIF, Markdown/Text, Audio, Video).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PreviewSettings {
+    // Module 1: Image browsing & EXIF
+    pub image_enabled: bool,
+    pub image_show_exif: bool,
+    pub image_exif_auto_orient: bool,
+    pub image_auto_play_anim: bool,
+    pub image_max_dimension: u32,
+    pub image_max_mb: u32,
+
+    // Module 2: Markdown & Text rendering
+    pub markdown_enabled: bool,
+    pub markdown_default_rendered: bool,
+    pub text_max_kb: u32,
+    pub text_max_lines: u32,
+
+    // Module 3: Audio metadata & cover art
+    pub audio_enabled: bool,
+    pub audio_show_cover: bool,
+    pub audio_cover_max_dimension: u32,
+
+    // Module 4: Video metadata & fast playback
+    pub video_enabled: bool,
+    pub video_extract_poster: bool,
+    pub video_auto_play: bool,
+    pub video_max_dimension: u32,
+    pub video_target_fps: u32,
+    pub ffmpeg_custom_dir: String,
+}
+
+impl Default for PreviewSettings {
+    fn default() -> Self {
+        Self {
+            image_enabled: true,
+            image_show_exif: true,
+            image_exif_auto_orient: true,
+            image_auto_play_anim: true,
+            image_max_dimension: 2_048,
+            image_max_mb: 25,
+
+            markdown_enabled: true,
+            markdown_default_rendered: true,
+            text_max_kb: 256,
+            text_max_lines: 2_000,
+
+            audio_enabled: true,
+            audio_show_cover: true,
+            audio_cover_max_dimension: 512,
+
+            video_enabled: true,
+            video_extract_poster: true,
+            video_auto_play: false,
+            video_max_dimension: 640,
+            video_target_fps: 20,
+            ffmpeg_custom_dir: String::new(),
+        }
+    }
+}
+
+impl PreviewSettings {
+    pub fn clamped(self) -> Self {
+        Self {
+            image_enabled: self.image_enabled,
+            image_show_exif: self.image_show_exif,
+            image_exif_auto_orient: self.image_exif_auto_orient,
+            image_auto_play_anim: self.image_auto_play_anim,
+            image_max_dimension: self.image_max_dimension.clamp(512, 4_096),
+            image_max_mb: self.image_max_mb.clamp(2, 100),
+
+            markdown_enabled: self.markdown_enabled,
+            markdown_default_rendered: self.markdown_default_rendered,
+            text_max_kb: self.text_max_kb.clamp(32, 2_048),
+            text_max_lines: self.text_max_lines.clamp(200, 10_000),
+
+            audio_enabled: self.audio_enabled,
+            audio_show_cover: self.audio_show_cover,
+            audio_cover_max_dimension: self.audio_cover_max_dimension.clamp(128, 1_024),
+
+            video_enabled: self.video_enabled,
+            video_extract_poster: self.video_extract_poster,
+            video_auto_play: self.video_auto_play,
+            video_max_dimension: self.video_max_dimension.clamp(320, 1_280),
+            video_target_fps: self.video_target_fps.clamp(8, 30),
+            ffmpeg_custom_dir: self.ffmpeg_custom_dir.trim().to_string(),
+        }
+    }
+
+    pub fn text_max_bytes(&self) -> usize {
+        (self.text_max_kb.clamp(32, 2_048) as usize) * 1024
+    }
+
+    pub fn image_max_bytes(&self) -> u64 {
+        (self.image_max_mb.clamp(2, 100) as u64) * 1024 * 1024
+    }
+}
+
 /// Serializable sidebar favorite entry.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PersistedFavorite {
@@ -241,6 +340,7 @@ pub struct PersistedAppState {
     pub right_pane: PersistedPane,
     pub column_widths: ColumnWidths,
     pub preferences: Preferences,
+    pub preview_settings: PreviewSettings,
     pub favorites: Option<Vec<PersistedFavorite>>,
     pub quick_apps: Vec<PersistedFavorite>,
 }
@@ -254,6 +354,7 @@ impl Default for PersistedAppState {
             right_pane: PersistedPane::default(),
             column_widths: ColumnWidths::default(),
             preferences: Preferences::default(),
+            preview_settings: PreviewSettings::default(),
             favorites: None,
             quick_apps: Vec::new(),
         }
@@ -331,6 +432,7 @@ pub fn sanitize_state(
     state.schema_version = CURRENT_SCHEMA_VERSION;
     state.column_widths = state.column_widths.clamped();
     state.preferences = state.preferences.clamped();
+    state.preview_settings = state.preview_settings.clone().clamped();
 
     sanitize_pane(&mut state.left_pane, fallback_left);
     sanitize_pane(&mut state.right_pane, fallback_right);
@@ -402,6 +504,7 @@ pub fn snapshot_from_app_state(state: &AppState) -> PersistedAppState {
         right_pane: snapshot_pane(&state.right_pane),
         column_widths: state.column_widths.clamped(),
         preferences: state.preferences.clamped(),
+        preview_settings: state.preview_settings.clone().clamped(),
         favorites: if state.sidebar.favorites_customized {
             Some(
                 state
@@ -565,6 +668,12 @@ mod tests {
                 sidebar_open: false,
                 file_list_font_size: 16.0,
                 auto_silent_update: false,
+            },
+            preview_settings: PreviewSettings {
+                video_target_fps: 24,
+                image_max_dimension: 4096,
+                markdown_default_rendered: false,
+                ..Default::default()
             },
             favorites: None,
             quick_apps: Vec::new(),

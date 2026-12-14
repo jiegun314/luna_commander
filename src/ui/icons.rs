@@ -342,12 +342,15 @@ pub fn entry_icon(entry: &DirEntryInfo) -> Icon {
         "rs" | "py" | "js" | "ts" | "tsx" | "jsx" | "c" | "cpp" | "h" | "hpp" | "go"
         | "java" | "kt" | "swift" | "json" | "toml" | "yaml" | "yml" | "xml" | "html"
         | "css" | "scss" | "sh" | "zsh" | "sql" => Icon::FileCode,
-        "txt" | "md" | "log" | "csv" | "ini" | "conf" | "env" | "pdf" | "doc" | "docx" => {
-            Icon::FileText
-        }
+        "txt" | "md" | "markdown" | "log" | "csv" | "ini" | "conf" | "env" | "pdf" | "doc"
+        | "docx" => Icon::FileText,
         "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "bmp" | "ico" | "icns" | "tiff" => {
             Icon::FileImage
         }
+        "mp3" | "flac" | "wav" | "ogg" | "oga" | "opus" | "m4a" | "aac" | "aiff" | "aif"
+        | "wma" | "wv" | "mpc" | "ape" | "spx" => Icon::Music,
+        "mp4" | "mkv" | "mov" | "avi" | "webm" | "m4v" | "flv" | "wmv" | "mpg" | "mpeg"
+        | "mts" | "m2ts" | "3gp" | "ogv" => Icon::Film,
         _ => Icon::File,
     }
 }
@@ -420,6 +423,11 @@ pub fn menu_icon_for_action(
         AppAction::SortBy(SortColumn::Modified) => Icon::Clock,
         AppAction::ToggleConfirmTrash => Icon::ShieldCheck,
         AppAction::ToggleAutoSilentUpdate => Icon::Download,
+        AppAction::OpenPreviewSettings => Icon::SlidersHorizontal,
+        AppAction::TogglePreviewImage => Icon::FileImage,
+        AppAction::TogglePreviewMarkdown => Icon::FileText,
+        AppAction::TogglePreviewAudio => Icon::Music,
+        AppAction::TogglePreviewVideo => Icon::Film,
         AppAction::SaveWorkspaceNow => Icon::Save,
         AppAction::ResetColumnWidths => Icon::RotateCcw,
         AppAction::OpenShortcutsHelp => Icon::Keyboard,
@@ -560,6 +568,11 @@ mod tests {
             AppAction::SortBy(SortColumn::Modified),
             AppAction::ToggleConfirmTrash,
             AppAction::ToggleAutoSilentUpdate,
+            AppAction::OpenPreviewSettings,
+            AppAction::TogglePreviewImage,
+            AppAction::TogglePreviewMarkdown,
+            AppAction::TogglePreviewAudio,
+            AppAction::TogglePreviewVideo,
             AppAction::SaveWorkspaceNow,
             AppAction::ResetColumnWidths,
             AppAction::OpenShortcutsHelp,

@@ -2,7 +2,7 @@ use crate::io::ops::validate_entry_name;
 use crate::io::rename::{build_rename_plan, RenameItemStatus, RenamePlan};
 use crate::io::updater::{PreparedUpdate, GITHUB_OWNER, GITHUB_REPO};
 use crate::io::ConflictResolution;
-use crate::state::persist::ThemeMode;
+use crate::state::persist::{PreviewSettings, ThemeMode};
 use crate::state::{ActiveModal, PaneSide, UpdateStatus};
 use crate::ui::icons::lucide_family;
 use crate::ui::pane_view::{format_bytes, format_modified};
@@ -145,6 +145,8 @@ pub enum DialogAction {
     OpenUrl(String),
     RevealDownloadedUpdate(PathBuf),
     RestartAndInstallUpdate(PreparedUpdate),
+    SavePreviewSettings(PreviewSettings),
+    RefreshFfmpegStatus(String),
 }
 
 /// Renders the currently active modal dialog (if any) with live online update state.
@@ -171,6 +173,7 @@ pub fn render_modal(
 
     let width = match modal {
         ActiveModal::MultiRename { .. } => 640.0,
+        ActiveModal::PreviewSettings { .. } => 580.0,
         ActiveModal::Conflict { .. } => 580.0,
         ActiveModal::ShortcutsHelp => 560.0,
         ActiveModal::About => 540.0,
@@ -1082,7 +1085,7 @@ pub fn render_modal(
                     ("图标与字体", "lucide-icons 1.87 · Sarasa SC (Ui / Gothic)"),
                     ("异步通信", "crossbeam-channel 0.5（后台 I/O 线程解耦）"),
                     ("系统与监听", "notify 8 · trash 5 · directories 6"),
-                    ("图像与文本", "image 0.25 · regex 1.13"),
+                    ("媒体与文档", "image 0.25 · kamadak-exif 0.6 · lofty 0.26 · egui_commonmark 0.25"),
                     ("归档处理", "zip 9.9 · flate2 1.1 · tar 0.4"),
                     ("状态持久化", "serde 1.0 · serde_json 1.0"),
                 ];
@@ -1279,6 +1282,288 @@ pub fn render_modal(
                     }
                 }
             }
+            ActiveModal::PreviewSettings {
+                draft,
+                ffmpeg_status,
+            } => {
+                let mut close_clicked = false;
+                ui.horizontal(|ui| {
+                    modal_icon_badge(
+                        ui,
+                        Icon::SlidersHorizontal,
+                        style.badge_accent_bg,
+                        style.badge_accent_fg,
+                    );
+                    ui.add_space(12.0);
+                    ui.vertical(|ui| {
+                        modal_title(ui, &style, "预览与媒体模块设置");
+                        ui.add_space(4.0);
+                        modal_desc(
+                            ui,
+                            &style,
+                            "配置图片浏览、Markdown 渲染、音频解析与视频快速预览参数",
+                        );
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                        if modal_close_x_button(ui, &style).clicked() {
+                            close_clicked = true;
+                        }
+                    });
+                });
+
+                ui.add_space(12.0);
+                let mut recheck_ffmpeg = false;
+                let modal_inner_w = ui.available_width();
+
+                ui.scope(|ui| {
+                    ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
+                    let scroll_bar_reserve =
+                        ui.spacing().scroll.bar_width + ui.spacing().scroll.bar_inner_margin + 6.0;
+                    let content_w = (modal_inner_w - scroll_bar_reserve).max(240.0);
+
+                    egui::ScrollArea::vertical()
+                        .id_salt("preview_settings_modal_scroll")
+                        .max_height(410.0)
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            ui.set_min_width(content_w);
+                            ui.set_max_width(content_w);
+                            ui.spacing_mut().button_padding = egui::vec2(9.0, 3.5);
+                            ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
+
+                            // 1. Image Viewer & EXIF
+                            modal_section_title(ui, &style, "1. 图片浏览与 EXIF 提取");
+                            ui.checkbox(&mut draft.image_enabled, "启用内置图片预览与灯箱看图");
+                            ui.add_enabled_ui(draft.image_enabled, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.checkbox(
+                                        &mut draft.image_show_exif,
+                                        "显示 EXIF 拍摄信息条",
+                                    );
+                                    ui.add_space(8.0);
+                                    ui.checkbox(
+                                        &mut draft.image_exif_auto_orient,
+                                        "按 EXIF 方向自动旋转纠偏",
+                                    );
+                                });
+                                ui.checkbox(
+                                    &mut draft.image_auto_play_anim,
+                                    "自动循环播放 GIF / WebP 动图",
+                                );
+                                ui.horizontal(|ui| {
+                                    ui.label("最大解码边长:");
+                                    for dim in [1024u32, 2048, 4096] {
+                                        if settings_option_pill(
+                                            ui,
+                                            &style,
+                                            draft.image_max_dimension == dim,
+                                            &format!("{dim} px"),
+                                        )
+                                        .clicked()
+                                        {
+                                            draft.image_max_dimension = dim;
+                                        }
+                                    }
+                                    ui.add_space(12.0);
+                                    ui.label("文件上限:");
+                                    ui.add(
+                                        egui::DragValue::new(&mut draft.image_max_mb)
+                                            .range(2..=100)
+                                            .suffix(" MB"),
+                                    );
+                                });
+                            });
+
+                            ui.add_space(6.0);
+                            ui.separator();
+                            ui.add_space(4.0);
+
+                            // 2. Markdown & Text
+                            modal_section_title(ui, &style, "2. Markdown 与文本渲染");
+                            ui.checkbox(
+                                &mut draft.markdown_enabled,
+                                "启用 Markdown (.md / .markdown) 富文本渲染",
+                            );
+                            ui.add_enabled_ui(draft.markdown_enabled, |ui| {
+                                ui.checkbox(
+                                    &mut draft.markdown_default_rendered,
+                                    "默认以渲染视图打开（关闭则默认显示带行号源码）",
+                                );
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label("单次读取上限:");
+                                for kb in [128u32, 256, 512, 1024] {
+                                    if settings_option_pill(
+                                        ui,
+                                        &style,
+                                        draft.text_max_kb == kb,
+                                        &format!("{kb} KB"),
+                                    )
+                                    .clicked()
+                                    {
+                                        draft.text_max_kb = kb;
+                                    }
+                                }
+                                ui.add_space(12.0);
+                                ui.label("最大行数:");
+                                ui.add(
+                                    egui::DragValue::new(&mut draft.text_max_lines)
+                                        .range(200..=10_000)
+                                        .speed(50),
+                                );
+                            });
+
+                            ui.add_space(6.0);
+                            ui.separator();
+                            ui.add_space(4.0);
+
+                            // 3. Audio Metadata & Cover
+                            modal_section_title(ui, &style, "3. 音频信息与内嵌封面");
+                            ui.checkbox(
+                                &mut draft.audio_enabled,
+                                "启用音频标签与流属性提取 (MP3 / FLAC / WAV / M4A / OGG 等)",
+                            );
+                            ui.add_enabled_ui(draft.audio_enabled, |ui| {
+                                ui.checkbox(&mut draft.audio_show_cover, "提取并显示专辑封面");
+                                ui.horizontal(|ui| {
+                                    ui.label("封面最大尺寸:");
+                                    for sz in [256u32, 512, 768] {
+                                        if settings_option_pill(
+                                            ui,
+                                            &style,
+                                            draft.audio_cover_max_dimension == sz,
+                                            &format!("{sz} px"),
+                                        )
+                                        .clicked()
+                                        {
+                                            draft.audio_cover_max_dimension = sz;
+                                        }
+                                    }
+                                });
+                            });
+
+                            ui.add_space(6.0);
+                            ui.separator();
+                            ui.add_space(4.0);
+
+                            // 4. Video Metadata & Fast Playback
+                            modal_section_title(
+                                ui,
+                                &style,
+                                "4. 视频元信息与快速播放预览 (ffmpeg)",
+                            );
+                            ui.checkbox(
+                                &mut draft.video_enabled,
+                                "启用视频容器编码信息与快速预览",
+                            );
+                            ui.add_enabled_ui(draft.video_enabled, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.checkbox(
+                                        &mut draft.video_extract_poster,
+                                        "自动截取视频首帧缩略图",
+                                    );
+                                    ui.add_space(8.0);
+                                    ui.checkbox(
+                                        &mut draft.video_auto_play,
+                                        "选中视频后自动开始静音播放",
+                                    );
+                                });
+                                ui.horizontal(|ui| {
+                                    ui.label("预览画面上限:");
+                                    for dim in [480u32, 640, 960, 1280] {
+                                        if settings_option_pill(
+                                            ui,
+                                            &style,
+                                            draft.video_max_dimension == dim,
+                                            &format!("{dim} px"),
+                                        )
+                                        .clicked()
+                                        {
+                                            draft.video_max_dimension = dim;
+                                        }
+                                    }
+                                });
+                                ui.horizontal(|ui| {
+                                    ui.label("流式预览帧率:");
+                                    for fps in [12u32, 15, 20, 24, 30] {
+                                        if settings_option_pill(
+                                            ui,
+                                            &style,
+                                            draft.video_target_fps == fps,
+                                            &format!("{fps}"),
+                                        )
+                                        .clicked()
+                                        {
+                                            draft.video_target_fps = fps;
+                                        }
+                                    }
+                                    ui.weak("fps");
+                                });
+                                ui.add_space(2.0);
+                                crate::ui::centered_row(ui, 28.0, |ui| {
+                                    ui.label("ffmpeg 目录:");
+                                    let input_w = (content_w - 156.0).max(120.0);
+                                    ui.add(
+                                        crate::ui::centered_singleline(
+                                            &mut draft.ffmpeg_custom_dir,
+                                        )
+                                        .desired_width(input_w)
+                                        .hint_text("留空则自动探测 PATH / Homebrew 目录"),
+                                    );
+                                    if ui.button("检测").clicked() {
+                                        recheck_ffmpeg = true;
+                                    }
+                                });
+                                ui.label(
+                                    egui::RichText::new(ffmpeg_status.as_str())
+                                        .size(12.0)
+                                        .color(style.description_color),
+                                );
+                            });
+                        });
+                });
+
+                ui.add_space(14.0);
+                let mut save_clicked = enter_pressed;
+                let mut reset_defaults = false;
+                modal_button_row(ui, |ui| {
+                    if ui
+                        .add(modal_primary_button(&style, "保存并应用 (Enter)"))
+                        .clicked()
+                    {
+                        save_clicked = true;
+                    }
+                    ui.add_space(8.0);
+                    if ui
+                        .add(modal_secondary_button(&style, "恢复默认参数"))
+                        .clicked()
+                    {
+                        reset_defaults = true;
+                    }
+                    ui.add_space(8.0);
+                    if ui
+                        .add(modal_secondary_button(&style, "取消 (Esc)"))
+                        .clicked()
+                    {
+                        close_clicked = true;
+                    }
+                });
+
+                if reset_defaults {
+                    *draft = PreviewSettings::default();
+                    recheck_ffmpeg = true;
+                }
+
+                if close_clicked {
+                    surrender_current_focus(ctx);
+                    action = DialogAction::Cancel;
+                } else if save_clicked {
+                    surrender_current_focus(ctx);
+                    action = DialogAction::SavePreviewSettings(draft.clone().clamped());
+                } else if recheck_ffmpeg {
+                    action = DialogAction::RefreshFfmpegStatus(draft.ffmpeg_custom_dir.clone());
+                }
+            }
         });
 
     action
@@ -1344,10 +1629,32 @@ fn show_macos_modal(
                 CornerRadius::same(style.button_corner_radius);
             ui_style.visuals.widgets.active.bg_stroke = style.secondary_stroke;
             ui_style.visuals.widgets.active.expansion = 0.0;
+            ui_style.visuals.widgets.open.expansion = 0.0;
+            ui_style.visuals.widgets.noninteractive.expansion = 0.0;
             ui_style.visuals.extreme_bg_color = style.input_bg;
-            ui_style.visuals.selection.stroke = egui::Stroke::new(1.5, style.input_focus_stroke);
+            ui_style.visuals.selection.stroke = egui::Stroke::new(1.0, style.input_focus_stroke);
             add_contents(ui);
         });
+}
+
+fn settings_option_pill(
+    ui: &mut egui::Ui,
+    style: &ModalStyle,
+    selected: bool,
+    label: &str,
+) -> egui::Response {
+    let mut btn = egui::Button::selectable(selected, label)
+        .frame(true)
+        .frame_when_inactive(true)
+        .corner_radius(CornerRadius::same(style.button_corner_radius));
+    if selected {
+        btn = btn
+            .fill(style.badge_accent_bg)
+            .stroke(egui::Stroke::new(1.0, style.input_focus_stroke));
+    } else {
+        btn = btn.stroke(style.secondary_stroke);
+    }
+    ui.add(btn)
 }
 
 fn modal_icon_badge(ui: &mut egui::Ui, icon: Icon, bg: Color32, fg: Color32) {
@@ -1677,5 +1984,58 @@ mod tests {
     fn decode_app_icon_bytes_returns_none_for_empty_or_corrupt_data() {
         assert!(decode_app_icon_color_image(&[]).is_none());
         assert!(decode_app_icon_color_image(b"not-a-valid-jpeg-image").is_none());
+    }
+
+    #[test]
+    fn preview_settings_modal_width_and_height_do_not_jitter_on_option_hover() {
+        let ctx = egui::Context::default();
+        crate::ui::fonts::setup_custom_fonts(&ctx);
+        let mut modal = ActiveModal::PreviewSettings {
+            draft: PreviewSettings::default(),
+            ffmpeg_status: "已检测到 ffmpeg / ffprobe (/opt/homebrew/bin/ffmpeg)".to_string(),
+        };
+
+        let mut rects = Vec::new();
+        for frame in 0..14 {
+            let mut input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::pos2(0.0, 0.0),
+                    egui::vec2(1120.0, 720.0),
+                )),
+                ..Default::default()
+            };
+            // Sweep pointer horizontally across the modal option rows and scrollbar area.
+            if frame >= 3 {
+                let x = 310.0 + ((frame - 3) as f32) * 48.0;
+                let y = 430.0 + ((frame % 3) as f32) * 26.0;
+                input.events.push(egui::Event::PointerMoved(egui::pos2(x, y)));
+            }
+            let mut out = ctx.run_ui(input, |ui| {
+                crate::ui::theme::apply_theme(
+                    ui.ctx(),
+                    ThemeMode::Dark,
+                    crate::state::persist::AccentColor::LunaPurple,
+                );
+                let _ = render_modal(ui.ctx(), &mut modal, &UpdateStatus::Idle, &mut String::new());
+            });
+            out.textures_delta.clear();
+
+            if let Some(r) = ctx.memory(|m| m.area_rect(egui::Id::new("luna_active_modal_window")))
+            {
+                rects.push((frame, r.min.x, r.max.x, r.width(), r.height()));
+            }
+        }
+
+        assert!(rects.len() >= 10);
+        let (_, base_min_x, base_max_x, base_w, base_h) = rects[2];
+        for &(frame, min_x, max_x, w, h) in &rects[2..] {
+            assert!(
+                (w - base_w).abs() < 0.01
+                    && (h - base_h).abs() < 0.01
+                    && (min_x - base_min_x).abs() < 0.01
+                    && (max_x - base_max_x).abs() < 0.01,
+                "frame {frame} modal rect jittered: got ({min_x}, {max_x}, {w}x{h}), expected ({base_min_x}, {base_max_x}, {base_w}x{base_h}); all={rects:?}"
+            );
+        }
     }
 }

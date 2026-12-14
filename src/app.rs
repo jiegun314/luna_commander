@@ -1,6 +1,8 @@
 use crate::io::archive::is_supported_archive;
 use crate::io::ops::{validate_entry_name, validate_transfer_paths};
-use crate::io::preview::{DEFAULT_PREVIEW_MAX_BYTES, DEFAULT_PREVIEW_MAX_LINES};
+use crate::io::preview::{
+    PreviewContent, is_supported_image_extension, probe_ffmpeg_status,
+};
 use crate::io::rename::{build_rename_plan, RenameOptions, RenameTarget};
 use crate::io::search::compute_jump_target;
 use crate::io::updater::CURRENT_VERSION;
@@ -24,7 +26,7 @@ use crate::ui::menu_bar::{render_icon_toolbar, render_main_menu_bar};
 use crate::ui::pane_view::{
     format_bytes, render_drag_overlay, render_pane, PaneRenderConfig, PaneViewAction,
 };
-use crate::ui::preview_panel::render_preview_panel;
+use crate::ui::preview_panel::{PreviewPanelAction, render_preview_panel};
 use crate::ui::search_panel::{parse_search_root, render_search_panel, SearchPanelAction};
 use crate::ui::shortcuts::{collect_shortcuts, ShortcutAction};
 use crate::ui::sidebar::{render_sidebar, SidebarAction};
@@ -334,7 +336,37 @@ impl FileManagerApp {
                     path,
                     content,
                 } => {
-                    self.state.preview.apply_loaded(request_id, path, content);
+                    let applied = self.state.preview.apply_loaded_with_settings(
+                        request_id,
+                        path,
+                        content,
+                        &self.state.preview_settings,
+                    );
+                    if applied
+                        && self.state.preview_settings.video_auto_play
+                        && matches!(
+                            self.state.preview.content,
+                            PreviewContent::Video {
+                                ffmpeg_available: true,
+                                ..
+                            }
+                        )
+                        && let Some((params, cancel_flag, frame_slot)) = self
+                            .state
+                            .preview
+                            .start_video_session_with_settings(0, &self.state.preview_settings)
+                    {
+                        self.worker.send(IoCommand::StartVideoPlayback {
+                            params,
+                            cancel_flag,
+                            frame_slot,
+                        });
+                    }
+                }
+                IoEvent::VideoPlaybackFinished { session_id, error } => {
+                    self.state
+                        .preview
+                        .on_video_playback_finished(session_id, error);
                 }
                 IoEvent::BatchRenameFinished {
                     pane,
@@ -822,6 +854,33 @@ impl FileManagerApp {
                     !self.state.preferences.auto_silent_update;
                 self.mark_state_dirty();
             }
+            AppAction::OpenPreviewSettings => {
+                self.open_preview_settings_modal();
+            }
+            AppAction::TogglePreviewImage => {
+                self.state.preview_settings.image_enabled =
+                    !self.state.preview_settings.image_enabled;
+                self.mark_state_dirty();
+                self.reload_active_preview();
+            }
+            AppAction::TogglePreviewMarkdown => {
+                self.state.preview_settings.markdown_enabled =
+                    !self.state.preview_settings.markdown_enabled;
+                self.mark_state_dirty();
+                self.reload_active_preview();
+            }
+            AppAction::TogglePreviewAudio => {
+                self.state.preview_settings.audio_enabled =
+                    !self.state.preview_settings.audio_enabled;
+                self.mark_state_dirty();
+                self.reload_active_preview();
+            }
+            AppAction::TogglePreviewVideo => {
+                self.state.preview_settings.video_enabled =
+                    !self.state.preview_settings.video_enabled;
+                self.mark_state_dirty();
+                self.reload_active_preview();
+            }
             AppAction::SaveWorkspaceNow => {
                 if let Some(ref dir) = self.config_dir {
                     let snapshot = snapshot_from_app_state(&self.state);
@@ -924,24 +983,79 @@ impl FileManagerApp {
         });
     }
 
+    fn open_preview_settings_modal(&mut self) {
+        let draft = self.state.preview_settings.clone();
+        let ffmpeg_status = probe_ffmpeg_status(&draft.ffmpeg_custom_dir);
+        self.state.modal = Some(ActiveModal::PreviewSettings {
+            draft,
+            ffmpeg_status,
+        });
+    }
+
+    fn reload_active_preview(&mut self) {
+        if let Some((request_id, path)) = self.state.preview.force_reload_current() {
+            self.worker.send(IoCommand::LoadPreview {
+                request_id,
+                path,
+                settings: self.state.preview_settings.clone(),
+            });
+        }
+    }
+
     fn sync_preview_cursor(&mut self) {
         if !self.state.preview.is_open {
             return;
         }
-        let cursor_path = self
-            .state
-            .active_pane()
-            .active_tab()
-            .cursor_entry()
-            .filter(|e| e.name != "..")
-            .map(|e| e.path.clone());
+        let tab = self.state.active_pane().active_tab();
+        let cursor_path = if tab.archive_location.is_some() {
+            None
+        } else {
+            tab.cursor_entry()
+                .filter(|e| e.name != "..")
+                .map(|e| e.path.clone())
+        };
         self.state.preview.on_cursor_path(cursor_path, Instant::now());
         if let Some((request_id, path)) = self.state.preview.take_ready_request(Instant::now()) {
             self.worker.send(IoCommand::LoadPreview {
                 request_id,
                 path,
-                max_bytes: DEFAULT_PREVIEW_MAX_BYTES,
-                max_lines: DEFAULT_PREVIEW_MAX_LINES,
+                settings: self.state.preview_settings.clone(),
+            });
+        }
+    }
+
+    fn navigate_preview_image(&mut self, forward: bool) {
+        let tab = self.state.active_pane_mut().active_tab_mut();
+        if tab.archive_location.is_some() {
+            return;
+        }
+        let len = tab.entries.len();
+        if len == 0 {
+            return;
+        }
+        let start = tab.cursor_index.min(len - 1);
+        let mut target_path = None;
+        for step in 1..=len {
+            let idx = if forward {
+                (start + step) % len
+            } else {
+                (start + len - (step % len)) % len
+            };
+            let entry = &tab.entries[idx];
+            if !entry.is_dir && entry.name != ".." && is_supported_image_extension(&entry.path) {
+                tab.cursor_index = idx;
+                tab.scroll_to_cursor = true;
+                target_path = Some(entry.path.clone());
+                break;
+            }
+        }
+        if let Some(path) = target_path
+            && let Some((request_id, req_path)) = self.state.preview.request_immediate(path)
+        {
+            self.worker.send(IoCommand::LoadPreview {
+                request_id,
+                path: req_path,
+                settings: self.state.preview_settings.clone(),
             });
         }
     }
@@ -1492,7 +1606,8 @@ impl eframe::App for FileManagerApp {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        let modal_open = self.state.modal.is_some();
+        let modal_open = self.state.modal.is_some()
+            || (self.state.preview.is_open && self.state.preview.image_lightbox);
         let text_input_focused = ui.ctx().egui_wants_keyboard_input();
         let shortcuts = collect_shortcuts(
             ui.ctx(),
@@ -1530,8 +1645,37 @@ impl eframe::App for FileManagerApp {
             }
         }
 
-        if self.state.preview.is_open && render_preview_panel(ui, &mut self.state.preview) {
-            self.state.preview.set_open(false);
+        if self.state.preview.is_open {
+            match render_preview_panel(ui, &mut self.state.preview, &self.state.preview_settings) {
+                PreviewPanelAction::None => {}
+                PreviewPanelAction::Close => self.state.preview.set_open(false),
+                PreviewPanelAction::PrevImage => self.navigate_preview_image(false),
+                PreviewPanelAction::NextImage => self.navigate_preview_image(true),
+                PreviewPanelAction::PlayVideoFrom { start_ms } => {
+                    if let Some((params, cancel_flag, frame_slot)) = self
+                        .state
+                        .preview
+                        .start_video_session_with_settings(start_ms, &self.state.preview_settings)
+                    {
+                        self.worker.send(IoCommand::StartVideoPlayback {
+                            params,
+                            cancel_flag,
+                            frame_slot,
+                        });
+                    }
+                }
+                PreviewPanelAction::PauseVideo => {
+                    self.state.preview.pause_video_session();
+                }
+                PreviewPanelAction::OpenCurrentExternally => {
+                    if let Some(path) = self.state.preview.current_path.clone() {
+                        self.worker.send(IoCommand::OpenFile { path });
+                    }
+                }
+                PreviewPanelAction::OpenSettings => {
+                    self.open_preview_settings_modal();
+                }
+            }
         }
 
         let (pointer_down, pointer_pos, esc_pressed) = ctx.input(|i| {
@@ -2051,6 +2195,24 @@ impl eframe::App for FileManagerApp {
                 }
                 DialogAction::RestartAndInstallUpdate(prepared) => {
                     self.restart_and_install_update(prepared, ui.ctx());
+                }
+                DialogAction::SavePreviewSettings(new_settings) => {
+                    let clamped = new_settings.clamped();
+                    self.state.preview.markdown_raw_mode = !clamped.markdown_default_rendered;
+                    self.state.preview_settings = clamped;
+                    self.mark_state_dirty();
+                    self.reload_active_preview();
+                }
+                DialogAction::RefreshFfmpegStatus(dir) => {
+                    let mut updated = modal;
+                    if let ActiveModal::PreviewSettings {
+                        ref mut ffmpeg_status,
+                        ..
+                    } = updated
+                    {
+                        *ffmpeg_status = probe_ffmpeg_status(&dir);
+                    }
+                    self.state.modal = Some(updated);
                 }
             }
         }
