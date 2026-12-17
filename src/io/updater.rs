@@ -2,6 +2,7 @@ use serde_json::Value;
 use std::fs::File;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
@@ -29,6 +30,31 @@ pub struct ReleaseInfo {
     pub html_url: String,
     pub notes: String,
     pub asset: Option<ReleaseAsset>,
+}
+
+/// Classification of the current running installation target for self-update capability.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InstallTarget {
+    /// Target directory & bundle are directly writable without elevation.
+    Writable(PathBuf),
+    /// Target exists (e.g. `/Applications` or `C:\Program Files`) and requires OS elevation on interactive install.
+    NeedsElevation(PathBuf),
+    /// Running inside macOS Gatekeeper `/AppTranslocation/` read-only random mount.
+    Translocated(PathBuf),
+    /// Unbundled development binary (`cargo run`) or platform without self-replace support.
+    Unsupported(String),
+}
+
+impl InstallTarget {
+    /// Returns `true` if in-place update + restart is supported (directly or via OS elevation prompt).
+    pub fn can_install_interactively(&self) -> bool {
+        matches!(self, Self::Writable(_) | Self::NeedsElevation(_))
+    }
+
+    /// Returns `true` if silent non-interactive replacement on app exit (`on_exit`) is safe.
+    pub fn can_install_silently_on_exit(&self) -> bool {
+        matches!(self, Self::Writable(_))
+    }
 }
 
 /// Parses a semver-like string such as `"v0.1.0"` or `"0.2.3-rc1"` into `(major, minor, patch)`.
@@ -82,8 +108,10 @@ pub fn select_platform_asset(
                     .or_else(|| pick(&|n| n.contains("macos")))
             }
         }
-        "windows" => pick(&|n| n.contains("windows") && (n.contains("x86_64") || n.contains("x64")))
-            .or_else(|| pick(&|n| n.contains("windows") || n.ends_with(".exe"))),
+        "windows" => {
+            pick(&|n| n.contains("windows") && (n.contains("x86_64") || n.contains("x64")))
+                .or_else(|| pick(&|n| n.contains("windows") || n.ends_with(".exe")))
+        }
         "linux" => pick(&|n| n.contains("linux")),
         _ => None,
     }
@@ -129,7 +157,11 @@ fn apply_mirror_url(url: &str, mirror_prefix: Option<&str>) -> String {
 }
 
 /// Parses a GitHub `/releases/latest` JSON payload into `ReleaseInfo`.
-pub fn parse_github_release_json(json_str: &str, os: &str, arch: &str) -> Result<ReleaseInfo, String> {
+pub fn parse_github_release_json(
+    json_str: &str,
+    os: &str,
+    arch: &str,
+) -> Result<ReleaseInfo, String> {
     let v: Value =
         serde_json::from_str(json_str).map_err(|e| format!("Invalid GitHub JSON: {e}"))?;
     let tag_name = v
@@ -197,8 +229,9 @@ fn default_asset_for_tag(tag_name: &str, os: &str, arch: &str) -> Option<Release
         _ => return None,
     };
     let name = format!("Luna-Commander-{tag_name}-{suffix}");
-    let download_url =
-        format!("https://github.com/{GITHUB_OWNER}/{GITHUB_REPO}/releases/download/{tag_name}/{name}");
+    let download_url = format!(
+        "https://github.com/{GITHUB_OWNER}/{GITHUB_REPO}/releases/download/{tag_name}/{name}"
+    );
     Some(ReleaseAsset {
         name,
         download_url,
@@ -208,7 +241,8 @@ fn default_asset_for_tag(tag_name: &str, os: &str, arch: &str) -> Option<Release
 
 /// Checks GitHub for a newer release using REST API with a redirect-header fallback.
 pub fn check_for_updates(mirror_prefix: Option<&str>) -> Result<Option<ReleaseInfo>, String> {
-    let api_url = format!("https://api.github.com/repos/{GITHUB_OWNER}/{GITHUB_REPO}/releases/latest");
+    let api_url =
+        format!("https://api.github.com/repos/{GITHUB_OWNER}/{GITHUB_REPO}/releases/latest");
     let user_agent = format!("Luna-Commander/{CURRENT_VERSION}");
     let agent = build_http_agent(API_READ_TIMEOUT, 5);
 
@@ -399,14 +433,14 @@ where
 }
 
 /// A downloaded and extracted update payload ready to replace the current installation.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PreparedUpdate {
     pub version: String,
     pub archive_path: PathBuf,
     pub staged_payload: PathBuf,
 }
 
-/// Returns the cache directory used to store silent update downloads and extracted payloads.
+/// Returns the cache directory used to store silent update downloads, extracted payloads, and apply scripts.
 pub fn default_update_cache_dir() -> PathBuf {
     if let Some(proj) = directories::ProjectDirs::from("com", "lunacommander", "LunaCommander") {
         return proj.cache_dir().join("updates");
@@ -430,9 +464,29 @@ pub fn is_dir_writable(dir: &Path) -> bool {
     }
 }
 
+/// Pre-validates all entry names inside `zip_path` to reject Zip-Slip (`..` / absolute paths)
+/// before invoking any extractor (either pure-Rust `zip` or system `/usr/bin/ditto`).
+pub fn validate_zip_paths(zip_path: &Path) -> Result<(), String> {
+    let file = File::open(zip_path).map_err(|e| format!("无法打开更新压缩包: {e}"))?;
+    let mut archive =
+        zip::ZipArchive::new(file).map_err(|e| format!("无效的更新压缩包: {e}"))?;
+    for i in 0..archive.len() {
+        let entry = archive
+            .by_index_raw(i)
+            .map_err(|e| format!("读取压缩包条目失败: {e}"))?;
+        let raw_name = entry
+            .name()
+            .map_err(|e| format!("读取压缩包路径失败: {e}"))?;
+        let _ = crate::io::archive::sanitize_archive_rel_path(&raw_name)?;
+    }
+    Ok(())
+}
+
 /// Safely extracts a `.zip` archive into `dest_dir`, blocking Zip-Slip traversal paths.
 pub fn extract_zip_safely(zip_path: &Path, dest_dir: &Path) -> Result<(), String> {
-    let file = std::fs::File::open(zip_path).map_err(|e| format!("无法打开更新压缩包: {e}"))?;
+    validate_zip_paths(zip_path)?;
+
+    let file = File::open(zip_path).map_err(|e| format!("无法打开更新压缩包: {e}"))?;
     let mut archive =
         zip::ZipArchive::new(file).map_err(|e| format!("无效的更新压缩包: {e}"))?;
 
@@ -450,7 +504,12 @@ pub fn extract_zip_safely(zip_path: &Path, dest_dir: &Path) -> Result<(), String
             .map_err(|e| format!("读取压缩包路径失败: {e}"))?
             .into_owned();
         let rel = crate::io::archive::sanitize_archive_rel_path(&raw_name)?;
-        if rel.as_os_str().is_empty() {
+        if rel.as_os_str().is_empty()
+            || rel
+                .components()
+                .next()
+                .is_some_and(|c| c.as_os_str() == "__MACOSX")
+        {
             continue;
         }
         let target = dest_dir.join(&rel);
@@ -462,7 +521,7 @@ pub fn extract_zip_safely(zip_path: &Path, dest_dir: &Path) -> Result<(), String
                 std::fs::create_dir_all(parent)
                     .map_err(|e| format!("创建父目录失败 {}: {e}", parent.display()))?;
             }
-            let mut out = std::fs::File::create(&target)
+            let mut out = File::create(&target)
                 .map_err(|e| format!("写入解压文件失败 {}: {e}", target.display()))?;
             std::io::copy(&mut entry, &mut out)
                 .map_err(|e| format!("解压文件失败 {}: {e}", target.display()))?;
@@ -476,23 +535,186 @@ pub fn extract_zip_safely(zip_path: &Path, dest_dir: &Path) -> Result<(), String
     Ok(())
 }
 
-/// Locates the extracted platform payload (`.app` on macOS, `.exe` on Windows).
+/// Extracts `zip_path` into `dest_dir` using native `/usr/bin/ditto -x -k` on macOS (after Zip-Slip validation)
+/// to preserve symlinks, permissions, and bundle metadata, falling back to pure-Rust `extract_zip_safely`.
+fn extract_platform_archive(zip_path: &Path, dest_dir: &Path) -> Result<(), String> {
+    validate_zip_paths(zip_path)?;
+
+    #[cfg(target_os = "macos")]
+    {
+        let ditto = Path::new("/usr/bin/ditto");
+        if ditto.is_file() {
+            if dest_dir.exists() {
+                let _ = std::fs::remove_dir_all(dest_dir);
+            }
+            std::fs::create_dir_all(dest_dir).map_err(|e| format!("创建暂存目录失败: {e}"))?;
+            let status = Command::new(ditto)
+                .args(["-x", "-k"])
+                .arg(zip_path)
+                .arg(dest_dir)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+            if status.is_ok_and(|s| s.success()) {
+                return Ok(());
+            }
+        }
+    }
+
+    extract_zip_safely(zip_path, dest_dir)
+}
+
+/// Locates the extracted platform payload (`.app` on macOS, `.exe` on Windows), searching top-level
+/// and one nested wrapper folder while ignoring `__MACOSX`.
 pub fn find_staged_payload(staged_dir: &Path, os: &str) -> Option<PathBuf> {
-    let entries = std::fs::read_dir(staged_dir).ok()?;
+    find_staged_payload_depth(staged_dir, os, 0)
+}
+
+fn find_staged_payload_depth(dir: &Path, os: &str, depth: usize) -> Option<PathBuf> {
+    let entries = std::fs::read_dir(dir).ok()?;
+    let mut subdirs = Vec::new();
     for entry in entries.flatten() {
+        let raw_name = entry.file_name();
+        let name_lossy = raw_name.to_string_lossy();
+        if name_lossy == "__MACOSX" || name_lossy.starts_with('.') {
+            continue;
+        }
         let path = entry.path();
-        let name = entry.file_name().to_string_lossy().to_lowercase();
-        if os == "macos" && path.is_dir() && name.ends_with(".app") {
+        let lower = name_lossy.to_lowercase();
+        if os == "macos" && path.is_dir() && lower.ends_with(".app") {
             return Some(path);
         }
-        if os == "windows" && path.is_file() && name.ends_with(".exe") {
+        if os == "windows" && path.is_file() && lower.ends_with(".exe") {
             return Some(path);
+        }
+        if depth == 0 && path.is_dir() {
+            subdirs.push(path);
+        }
+    }
+    if depth == 0 {
+        for sub in subdirs {
+            if let Some(found) = find_staged_payload_depth(&sub, os, 1) {
+                return Some(found);
+            }
         }
     }
     None
 }
 
-/// Checks for updates, downloads the platform `.zip`, and extracts it for silent installation.
+/// Normalizes permissions, clears quarantine xattrs, and ensures a valid Mach-O signature on macOS `.app` payloads.
+fn prepare_extracted_payload(staged_payload: &Path) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let macos_bin_dir = staged_payload.join("Contents").join("MacOS");
+        if !macos_bin_dir.is_dir() {
+            return Err("更新包中的 .app 缺少 Contents/MacOS 目录".to_string());
+        }
+        if let Ok(entries) = std::fs::read_dir(&macos_bin_dir) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p.is_file() {
+                    let _ = std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755));
+                }
+            }
+        }
+        let _ = Command::new("/usr/bin/xattr")
+            .arg("-cr")
+            .arg(staged_payload)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+
+        // Verify signature; if invalid after extraction, apply ad-hoc signature so Apple Silicon won't SIGKILL on launch.
+        let verify_ok = Command::new("/usr/bin/codesign")
+            .args(["--verify", "--deep", "--strict"])
+            .arg(staged_payload)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success());
+        if !verify_ok {
+            let _ = Command::new("/usr/bin/codesign")
+                .args(["--force", "--deep", "--sign", "-"])
+                .arg(staged_payload)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = staged_payload;
+    }
+    Ok(())
+}
+
+/// Unified pipeline: downloads `url` into the versioned update cache (if not already cached),
+/// extracts & verifies the platform payload (`.app` / `.exe`), and returns `PreparedUpdate`.
+pub fn download_and_stage_release<F>(
+    version: &str,
+    url: &str,
+    file_name: &str,
+    mirror_prefix: Option<&str>,
+    cancel: &AtomicBool,
+    mut on_progress: F,
+) -> Result<PreparedUpdate, String>
+where
+    F: FnMut(u64, Option<u64>),
+{
+    let clean_ver = version.trim().trim_start_matches(['v', 'V']);
+    let version_dir = default_update_cache_dir().join(format!("v{clean_ver}"));
+    let safe_name = sanitize_download_filename(file_name)?;
+    let archive_path = version_dir.join(&safe_name);
+    let staged_dir = version_dir.join("staged");
+
+    let already_cached = archive_path
+        .metadata()
+        .is_ok_and(|m| m.is_file() && m.len() > 0)
+        && validate_zip_paths(&archive_path).is_ok();
+
+    if !already_cached {
+        download_release_asset(
+            url,
+            mirror_prefix,
+            &version_dir,
+            &safe_name,
+            cancel,
+            &mut on_progress,
+        )?;
+    }
+
+    if cancel.load(Ordering::Relaxed) {
+        return Err("更新已取消".to_string());
+    }
+
+    if !safe_name.to_ascii_lowercase().ends_with(".zip") {
+        return Err(format!("不支持自动解压的安装包格式: {safe_name}"));
+    }
+
+    let staged_payload = match find_staged_payload(&staged_dir, std::env::consts::OS) {
+        Some(existing) => existing,
+        None => {
+            extract_platform_archive(&archive_path, &staged_dir)?;
+            find_staged_payload(&staged_dir, std::env::consts::OS)
+                .ok_or_else(|| "更新包中未找到当前平台的可执行程序 (.app / .exe)".to_string())?
+        }
+    };
+
+    prepare_extracted_payload(&staged_payload)?;
+
+    Ok(PreparedUpdate {
+        version: clean_ver.to_string(),
+        archive_path,
+        staged_payload,
+    })
+}
+
+/// Checks for updates, downloads the platform `.zip`, and stages it for silent installation.
 pub fn stage_silent_update(
     mirror_prefix: Option<&str>,
     cancel: &AtomicBool,
@@ -503,167 +725,360 @@ pub fn stage_silent_update(
     let Some(asset) = info.asset else {
         return Ok(None);
     };
-    if !asset.name.to_lowercase().ends_with(".zip") {
+    if !asset.name.to_ascii_lowercase().ends_with(".zip") {
         return Ok(None);
     }
 
-    let version_dir = default_update_cache_dir().join(format!("v{}", info.version));
-    let archive_path = version_dir.join(&asset.name);
-    let staged_dir = version_dir.join("staged");
-
-    if !archive_path.is_file() {
-        download_release_asset(
-            &asset.download_url,
-            mirror_prefix,
-            &version_dir,
-            &asset.name,
-            cancel,
-            |_, _| {},
-        )?;
-    }
-
-    if cancel.load(Ordering::Relaxed) {
-        return Err("静默更新已取消".to_string());
-    }
-
-    let staged_payload = match find_staged_payload(&staged_dir, std::env::consts::OS) {
-        Some(existing) => existing,
-        None => {
-            extract_zip_safely(&archive_path, &staged_dir)?;
-            find_staged_payload(&staged_dir, std::env::consts::OS)
-                .ok_or_else(|| "更新包中未找到当前平台的可执行程序".to_string())?
-        }
-    };
-
-    Ok(Some(PreparedUpdate {
-        version: info.version,
-        archive_path,
-        staged_payload,
-    }))
+    let prepared = download_and_stage_release(
+        &info.version,
+        &asset.download_url,
+        &asset.name,
+        mirror_prefix,
+        cancel,
+        |_, _| {},
+    )?;
+    Ok(Some(prepared))
 }
 
-/// Returns the writable installation target for self-replacement (`.app` on macOS, `.exe` on Windows),
-/// or `None` when running unbundled (`cargo run`) or in a read-only/translocated location.
-pub fn detect_install_target() -> Option<PathBuf> {
-    let exe = std::env::current_exe().ok()?;
+/// Evaluates the current executable path and returns detailed `InstallTarget` capability.
+pub fn detect_install_target_status() -> InstallTarget {
+    let Ok(exe) = std::env::current_exe() else {
+        return InstallTarget::Unsupported("无法定位当前程序运行路径".to_string());
+    };
 
     #[cfg(target_os = "macos")]
     {
-        // Expected layout: .../Luna Commander.app/Contents/MacOS/tc-egui
-        let macos_dir = exe.parent()?;
-        let contents_dir = macos_dir.parent()?;
-        let app_dir = contents_dir.parent()?;
+        // Expected bundle layout: .../Luna Commander.app/Contents/MacOS/Luna-Commander
+        let Some((macos_dir, contents_dir, app_dir)) = exe
+            .parent()
+            .and_then(|m| m.parent().and_then(|c| c.parent().map(|a| (m, c, a))))
+        else {
+            return InstallTarget::Unsupported("当前为未打包命令行二进制运行".to_string());
+        };
+
         let is_app_bundle = macos_dir.file_name().is_some_and(|n| n == "MacOS")
             && contents_dir.file_name().is_some_and(|n| n == "Contents")
             && app_dir
                 .extension()
                 .is_some_and(|e| e.eq_ignore_ascii_case("app"));
         if !is_app_bundle {
-            return None;
+            return InstallTarget::Unsupported("当前未作为 macOS .app 应用包运行".to_string());
         }
+
         let app_str = app_dir.to_string_lossy();
         if app_str.contains("/AppTranslocation/") {
-            return None;
+            return InstallTarget::Translocated(app_dir.to_path_buf());
         }
-        let parent = app_dir.parent()?;
-        if !is_dir_writable(parent) {
-            return None;
+
+        let Some(parent) = app_dir.parent() else {
+            return InstallTarget::Unsupported("无法定位应用包父目录".to_string());
+        };
+        if is_dir_writable(parent) && is_dir_writable(app_dir) {
+            InstallTarget::Writable(app_dir.to_path_buf())
+        } else {
+            InstallTarget::NeedsElevation(app_dir.to_path_buf())
         }
-        Some(app_dir.to_path_buf())
     }
 
     #[cfg(target_os = "windows")]
     {
-        let parent = exe.parent()?;
-        if !is_dir_writable(parent) {
-            return None;
+        let Some(parent) = exe.parent() else {
+            return InstallTarget::Unsupported("无法定位程序所在目录".to_string());
+        };
+        if is_dir_writable(parent) {
+            InstallTarget::Writable(exe)
+        } else {
+            InstallTarget::NeedsElevation(exe)
         }
-        Some(exe)
     }
 
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         let _ = exe;
-        None
+        InstallTarget::Unsupported("当前系统平台暂不支持自动替换安装".to_string())
     }
 }
 
-/// Applies a staged update onto `target_path`, optionally relaunching the new version.
+#[cfg(any(target_os = "macos", test))]
+fn shell_single_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+/// Builds a standalone POSIX `/bin/sh` helper script for macOS `.app` bundle replacement.
+/// Waits for `pid` to exit, replaces `target_app` atomically with rollback protection,
+/// falls back to `osascript` administrator elevation when `allow_admin_prompt` is true,
+/// and optionally relaunches the updated bundle.
+#[cfg(any(target_os = "macos", test))]
+pub fn build_macos_apply_script(
+    pid: u32,
+    staged_app: &Path,
+    target_app: &Path,
+    relaunch: bool,
+    allow_admin_prompt: bool,
+) -> String {
+    let staged_q = shell_single_quote(&staged_app.to_string_lossy());
+    let target_q = shell_single_quote(&target_app.to_string_lossy());
+    let backup_q = shell_single_quote(&format!("{}.update_bak", target_app.display()));
+    let relaunch_flag = if relaunch { "1" } else { "0" };
+    let admin_flag = if allow_admin_prompt { "1" } else { "0" };
+
+    format!(
+        "#!/bin/sh\n\
+set -u\n\
+PID={pid}\n\
+STAGED={staged_q}\n\
+TARGET={target_q}\n\
+BACKUP={backup_q}\n\
+RELAUNCH={relaunch_flag}\n\
+ALLOW_ADMIN={admin_flag}\n\
+\n\
+i=0\n\
+while kill -0 \"$PID\" 2>/dev/null && [ \"$i\" -lt 150 ]; do\n\
+    sleep 0.1\n\
+    i=$((i + 1))\n\
+done\n\
+\n\
+if kill -0 \"$PID\" 2>/dev/null; then\n\
+    echo \"Timed out waiting for PID $PID to exit\"\n\
+    exit 1\n\
+fi\n\
+\n\
+do_direct_replace() {{\n\
+    rm -rf \"$BACKUP\" 2>/dev/null || true\n\
+    if [ -e \"$TARGET\" ]; then\n\
+        mv \"$TARGET\" \"$BACKUP\" || return 1\n\
+    fi\n\
+    if /usr/bin/ditto \"$STAGED\" \"$TARGET\"; then\n\
+        rm -rf \"$BACKUP\" 2>/dev/null || true\n\
+        /usr/bin/xattr -cr \"$TARGET\" 2>/dev/null || true\n\
+        return 0\n\
+    else\n\
+        rm -rf \"$TARGET\" 2>/dev/null || true\n\
+        if [ -e \"$BACKUP\" ]; then\n\
+            mv \"$BACKUP\" \"$TARGET\" 2>/dev/null || true\n\
+        fi\n\
+        return 1\n\
+    fi\n\
+}}\n\
+\n\
+replaced=0\n\
+if do_direct_replace; then\n\
+    replaced=1\n\
+elif [ \"$ALLOW_ADMIN\" = \"1\" ]; then\n\
+    /usr/bin/osascript - \"$STAGED\" \"$TARGET\" \"$BACKUP\" <<'APPLESCRIPT'\n\
+on run argv\n\
+    set stagedPath to item 1 of argv\n\
+    set targetPath to item 2 of argv\n\
+    set backupPath to item 3 of argv\n\
+    set cmd to \"rm -rf \" & quoted form of backupPath & \"; \" & ¬\n\
+        \"if [ -e \" & quoted form of targetPath & \" ]; then mv \" & quoted form of targetPath & \" \" & quoted form of backupPath & \"; fi; \" & ¬\n\
+        \"if /usr/bin/ditto \" & quoted form of stagedPath & \" \" & quoted form of targetPath & \"; then \" & ¬\n\
+        \"rm -rf \" & quoted form of backupPath & \"; /usr/bin/xattr -cr \" & quoted form of targetPath & \" 2>/dev/null || true; \" & ¬\n\
+        \"else rm -rf \" & quoted form of targetPath & \" 2>/dev/null || true; \" & ¬\n\
+        \"if [ -e \" & quoted form of backupPath & \" ]; then mv \" & quoted form of backupPath & \" \" & quoted form of targetPath & \"; fi; exit 1; fi\"\n\
+    do shell script cmd with administrator privileges\n\
+end run\n\
+APPLESCRIPT\n\
+    if [ $? -eq 0 ]; then\n\
+        replaced=1\n\
+    fi\n\
+fi\n\
+\n\
+if [ \"$replaced\" != \"1\" ]; then\n\
+    echo \"Failed to replace $TARGET\"\n\
+    exit 1\n\
+fi\n\
+\n\
+if [ \"$RELAUNCH\" = \"1\" ]; then\n\
+    /usr/bin/open -n \"$TARGET\"\n\
+fi\n\
+exit 0\n"
+    )
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn ps_single_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "''"))
+}
+
+/// Builds a standalone PowerShell script for Windows `.exe` self-replacement after `pid` exits.
+#[cfg(any(target_os = "windows", test))]
+pub fn build_windows_apply_script(
+    pid: u32,
+    staged_exe: &Path,
+    target_exe: &Path,
+    relaunch: bool,
+) -> String {
+    let staged_q = ps_single_quote(&staged_exe.to_string_lossy());
+    let target_q = ps_single_quote(&target_exe.to_string_lossy());
+    let old_q = ps_single_quote(&format!("{}.old", target_exe.display()));
+    let relaunch_bool = if relaunch { "$true" } else { "$false" };
+
+    format!(
+        "$ErrorActionPreference = 'Stop'\n\
+$TargetPid = {pid}\n\
+$Staged = {staged_q}\n\
+$Target = {target_q}\n\
+$Backup = {old_q}\n\
+$Relaunch = {relaunch_bool}\n\
+\n\
+for ($i = 0; $i -lt 150; $i++) {{\n\
+    if (-not (Get-Process -Id $TargetPid -ErrorAction SilentlyContinue)) {{ break }}\n\
+    Start-Sleep -Milliseconds 100\n\
+}}\n\
+\n\
+$replaced = $false\n\
+for ($attempt = 0; $attempt -lt 12; $attempt++) {{\n\
+    try {{\n\
+        if (Test-Path -LiteralPath $Backup) {{\n\
+            Remove-Item -LiteralPath $Backup -Force -ErrorAction SilentlyContinue\n\
+        }}\n\
+        if (Test-Path -LiteralPath $Target) {{\n\
+            Move-Item -LiteralPath $Target -Destination $Backup -Force\n\
+        }}\n\
+        Copy-Item -LiteralPath $Staged -Destination $Target -Force\n\
+        Remove-Item -LiteralPath $Backup -Force -ErrorAction SilentlyContinue\n\
+        $replaced = $true\n\
+        break\n\
+    }} catch {{\n\
+        if ((-not (Test-Path -LiteralPath $Target)) -and (Test-Path -LiteralPath $Backup)) {{\n\
+            Move-Item -LiteralPath $Backup -Destination $Target -Force -ErrorAction SilentlyContinue\n\
+        }}\n\
+        Start-Sleep -Milliseconds 150\n\
+    }}\n\
+}}\n\
+\n\
+if (-not $replaced) {{ exit 1 }}\n\
+if ($Relaunch) {{\n\
+    Start-Process -FilePath $Target\n\
+}}\n\
+exit 0\n"
+    )
+}
+
+/// Applies a staged update onto `install_target`, optionally relaunching the new version.
 pub fn apply_staged_update(
     staged_payload: &Path,
-    target_path: &Path,
+    install_target: &InstallTarget,
     relaunch: bool,
 ) -> Result<(), String> {
     if !staged_payload.exists() {
-        return Err("暂存的更新文件不存在".to_string());
+        return Err("暂存的更新文件不存在，请重新检查更新".to_string());
     }
+
+    let (target_path, needs_elevation) = match install_target {
+        InstallTarget::Writable(p) => (p.as_path(), false),
+        InstallTarget::NeedsElevation(p) => {
+            if !relaunch {
+                // Do not pop surprise elevation prompts during silent window close.
+                return Err("目标目录需要管理员授权，请点击“立即重启更新”完成安装".to_string());
+            }
+            (p.as_path(), true)
+        }
+        InstallTarget::Translocated(_) => {
+            return Err(
+                "当前处于 macOS 临时隔离路径 (App Translocation)，请先将应用移入 /Applications"
+                    .to_string(),
+            );
+        }
+        InstallTarget::Unsupported(reason) => {
+            return Err(reason.clone());
+        }
+    };
+
+    let cache_dir = default_update_cache_dir();
+    std::fs::create_dir_all(&cache_dir).map_err(|e| format!("创建更新脚本目录失败: {e}"))?;
 
     #[cfg(target_os = "macos")]
     {
-        let pid = std::process::id();
-        let staged_esc = shell_single_quote(&staged_payload.to_string_lossy());
-        let target_esc = shell_single_quote(&target_path.to_string_lossy());
-        let backup_esc = shell_single_quote(&format!("{}.update_bak", target_path.display()));
-        let relaunch_cmd = if relaunch {
-            format!("open -n {target_esc}")
-        } else {
-            String::new()
-        };
-        let script = format!(
-            "i=0; while kill -0 {pid} 2>/dev/null && [ $i -lt 150 ]; do sleep 0.1; i=$((i+1)); done; \
-             rm -rf {backup_esc}; \
-             if mv {target_esc} {backup_esc}; then \
-               if ditto {staged_esc} {target_esc}; then \
-                 rm -rf {backup_esc}; \
-                 xattr -dr com.apple.quarantine {target_esc} 2>/dev/null || true; \
-                 {relaunch_cmd}; \
-               else \
-                 mv {backup_esc} {target_esc} 2>/dev/null || true; \
-               fi; \
-             fi"
+        use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::process::CommandExt;
+
+        let _ = needs_elevation;
+        let script_path = cache_dir.join("apply_update.sh");
+        let log_path = cache_dir.join("last_update.log");
+        let script = build_macos_apply_script(
+            std::process::id(),
+            staged_payload,
+            target_path,
+            relaunch,
+            relaunch, // allow_admin_prompt only on interactive restart, never on silent exit
         );
-        std::process::Command::new("/bin/sh")
-            .arg("-c")
-            .arg(script)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
+        std::fs::write(&script_path, script)
+            .map_err(|e| format!("写入更新脚本失败: {e}"))?;
+        let _ = std::fs::set_permissions(&script_path, std::fs::Permissions::from_mode(0o755));
+
+        let log_out = File::create(&log_path)
+            .map(Stdio::from)
+            .unwrap_or_else(|_| Stdio::null());
+        let log_err = File::options()
+            .append(true)
+            .open(&log_path)
+            .map(Stdio::from)
+            .unwrap_or_else(|_| Stdio::null());
+
+        Command::new("/bin/sh")
+            .arg(&script_path)
+            .stdin(Stdio::null())
+            .stdout(log_out)
+            .stderr(log_err)
+            .process_group(0)
             .spawn()
-            .map_err(|e| format!("启动更新替换脚本失败: {e}"))?;
+            .map_err(|e| format!("启动后台更新替换脚本失败: {e}"))?;
         Ok(())
     }
 
     #[cfg(target_os = "windows")]
     {
-        let old_path = PathBuf::from(format!("{}.old", target_path.display()));
-        let _ = std::fs::remove_file(&old_path);
-        std::fs::rename(target_path, &old_path)
-            .map_err(|e| format!("重命名旧版程序失败: {e}"))?;
-        if let Err(e) = std::fs::copy(staged_payload, target_path) {
-            let _ = std::fs::rename(&old_path, target_path);
-            return Err(format!("写入新版程序失败: {e}"));
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+        let script_path = cache_dir.join("apply_update.ps1");
+        let script =
+            build_windows_apply_script(std::process::id(), staged_payload, target_path, relaunch);
+        std::fs::write(&script_path, script)
+            .map_err(|e| format!("写入 Windows 更新脚本失败: {e}"))?;
+
+        let mut cmd = Command::new("powershell.exe");
+        cmd.creation_flags(CREATE_NO_WINDOW)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+
+        if needs_elevation {
+            let escaped = ps_single_quote(&script_path.to_string_lossy());
+            let elevate_cmd = format!(
+                "Start-Process powershell.exe -Verb RunAs -WindowStyle Hidden -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File',{escaped}"
+            );
+            cmd.args([
+                "-NoProfile",
+                "-WindowStyle",
+                "Hidden",
+                "-Command",
+                &elevate_cmd,
+            ]);
+        } else {
+            cmd.args([
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-WindowStyle",
+                "Hidden",
+                "-File",
+            ])
+            .arg(&script_path);
         }
-        if relaunch {
-            std::process::Command::new(target_path)
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .spawn()
-                .map_err(|e| format!("重启新版程序失败: {e}"))?;
-        }
+
+        cmd.spawn()
+            .map_err(|e| format!("启动 Windows 更新替换脚本失败: {e}"))?;
         Ok(())
     }
 
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
-        let _ = (staged_payload, target_path, relaunch);
+        let _ = (target_path, needs_elevation);
         Err("当前平台暂不支持静默自更新".to_string())
     }
-}
-
-#[cfg(target_os = "macos")]
-fn shell_single_quote(s: &str) -> String {
-    format!("'{}'", s.replace('\'', "'\\''"))
 }
 
 /// Cleans up leftover `.old` binaries on Windows and stale update cache folders on startup.
@@ -680,9 +1095,15 @@ pub fn cleanup_stale_update_artifacts() {
     if let Ok(entries) = std::fs::read_dir(&cache_dir) {
         let current_tag = format!("v{CURRENT_VERSION}");
         for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_dir() {
+                continue;
+            }
             let name = entry.file_name().to_string_lossy().into_owned();
-            if name == current_tag || name.starts_with("v") && parse_semver(&name) <= parse_semver(CURRENT_VERSION) {
-                let _ = std::fs::remove_dir_all(entry.path());
+            if name == current_tag
+                || (name.starts_with('v') && parse_semver(&name) <= parse_semver(CURRENT_VERSION))
+            {
+                let _ = std::fs::remove_dir_all(path);
             }
         }
     }
@@ -761,7 +1182,10 @@ mod tests {
     #[test]
     fn parse_redirect_location_extracts_tag_for_fallback() {
         let loc = "https://github.com/jiegun314/luna_commander/releases/tag/v0.3.1";
-        assert_eq!(parse_redirect_location_tag(loc), Some("v0.3.1".to_string()));
+        assert_eq!(
+            parse_redirect_location_tag(loc),
+            Some("v0.3.1".to_string())
+        );
         assert_eq!(parse_redirect_location_tag("https://github.com/other"), None);
     }
 
@@ -773,9 +1197,10 @@ mod tests {
             let f = std::fs::File::create(&zip_path).unwrap();
             let mut zw = zip::ZipWriter::new(f);
             let opts = zip::write::SimpleFileOptions::default();
+            zw.add_directory("__MACOSX/", opts).unwrap();
             zw.add_directory("Luna Commander.app/Contents/MacOS/", opts)
                 .unwrap();
-            zw.start_file("Luna Commander.app/Contents/MacOS/tc-egui", opts)
+            zw.start_file("Luna Commander.app/Contents/MacOS/Luna-Commander", opts)
                 .unwrap();
             zw.write_all(b"binary").unwrap();
             zw.finish().unwrap();
@@ -784,7 +1209,17 @@ mod tests {
         extract_zip_safely(&zip_path, &staged).unwrap();
         let found = find_staged_payload(&staged, "macos").unwrap();
         assert!(found.ends_with("Luna Commander.app"));
-        assert!(found.join("Contents/MacOS/tc-egui").is_file());
+        assert!(found.join("Contents/MacOS/Luna-Commander").is_file());
+        assert!(!staged.join("__MACOSX").exists());
+
+        // Nested wrapper folder (e.g. Windows staging/Luna-Commander.exe) is also discovered.
+        let win_staged = dir.path().join("win_staged");
+        std::fs::create_dir_all(win_staged.join("staging")).unwrap();
+        std::fs::write(win_staged.join("staging/Luna-Commander.exe"), b"mz").unwrap();
+        assert_eq!(
+            find_staged_payload(&win_staged, "windows"),
+            Some(win_staged.join("staging/Luna-Commander.exe"))
+        );
 
         // Malicious Zip-Slip entry must be rejected
         let bad_zip = dir.path().join("bad.zip");
@@ -797,5 +1232,77 @@ mod tests {
             zw.finish().unwrap();
         }
         assert!(extract_zip_safely(&bad_zip, &dir.path().join("bad_out")).is_err());
+    }
+
+    #[test]
+    fn generated_macos_and_windows_apply_scripts_have_valid_syntax_for_all_modes() {
+        let staged_mac = Path::new("/Users/test/Library/Caches/Luna Commander's.app");
+        let target_mac = Path::new("/Applications/Luna Commander.app");
+
+        for (relaunch, admin) in [(false, false), (true, true), (true, false)] {
+            let sh = build_macos_apply_script(4242, staged_mac, target_mac, relaunch, admin);
+            assert!(!sh.contains("; ;"), "script must never contain empty '; ;'");
+            assert!(sh.contains("PID=4242"));
+
+            #[cfg(unix)]
+            {
+                let dir = tempfile::TempDir::new().unwrap();
+                let script_file = dir.path().join("check.sh");
+                std::fs::write(&script_file, &sh).unwrap();
+                let status = Command::new("/bin/sh")
+                    .arg("-n")
+                    .arg(&script_file)
+                    .status()
+                    .expect("run /bin/sh -n");
+                assert!(
+                    status.success(),
+                    "POSIX /bin/sh -n failed for relaunch={relaunch}, admin={admin}:\n{sh}"
+                );
+            }
+        }
+
+        let ps = build_windows_apply_script(
+            9001,
+            Path::new(r"C:\Temp\Luna's\Luna-Commander.exe"),
+            Path::new(r"C:\Program Files\Luna Commander\Luna-Commander.exe"),
+            true,
+        );
+        assert!(ps.contains("$TargetPid = 9001"));
+        assert!(ps.contains("Luna''s"));
+        assert!(ps.contains("$Relaunch = $true"));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_apply_script_replaces_app_bundle_atomically_in_temp_dir() {
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let staged_app = dir.path().join("staged").join("Luna Commander.app");
+        let target_app = dir.path().join("install").join("Luna Commander.app");
+
+        std::fs::create_dir_all(staged_app.join("Contents/MacOS")).unwrap();
+        std::fs::write(staged_app.join("Contents/MacOS/Luna-Commander"), b"v0.2.0").unwrap();
+
+        std::fs::create_dir_all(target_app.join("Contents/MacOS")).unwrap();
+        std::fs::write(target_app.join("Contents/MacOS/Luna-Commander"), b"v0.1.0").unwrap();
+
+        // Use a non-existent high PID so the wait loop finishes immediately without sleeping.
+        let script = build_macos_apply_script(999_999, &staged_app, &target_app, false, false);
+        let script_path = dir.path().join("apply.sh");
+        std::fs::write(&script_path, script).unwrap();
+
+        let status = Command::new("/bin/sh")
+            .arg(&script_path)
+            .status()
+            .expect("run apply.sh");
+        assert!(status.success());
+
+        let updated_bytes =
+            std::fs::read(target_app.join("Contents/MacOS/Luna-Commander")).unwrap();
+        assert_eq!(updated_bytes, b"v0.2.0");
+        assert!(!dir
+            .path()
+            .join("install")
+            .join("Luna Commander.app.update_bak")
+            .exists());
     }
 }

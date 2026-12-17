@@ -47,6 +47,7 @@ pub enum AppAction {
     CopySelectedPathsToClipboard,
     OpenShortcutsHelp,
     CheckForUpdates,
+    ApplyReadyUpdate,
     OpenAbout,
 }
 
@@ -75,6 +76,9 @@ pub fn can_execute_action(state: &AppState, action: AppAction, text_input_focuse
         }
         AppAction::DecreaseFileListFontSize => {
             state.preferences.file_list_font_size > MIN_FILE_LIST_FONT_SIZE
+        }
+        AppAction::ApplyReadyUpdate => {
+            matches!(state.update_status, crate::state::UpdateStatus::ReadyToInstall(_))
         }
         _ => true,
     }
@@ -128,6 +132,7 @@ pub fn can_execute_for_tab(
         | AppAction::ResetColumnWidths
         | AppAction::OpenShortcutsHelp
         | AppAction::CheckForUpdates
+        | AppAction::ApplyReadyUpdate
         | AppAction::OpenAbout
         | AppAction::IncreaseFileListFontSize
         | AppAction::DecreaseFileListFontSize => true,

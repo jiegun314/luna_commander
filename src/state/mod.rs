@@ -7,7 +7,9 @@ pub mod tasks;
 
 use crate::io::platform::{build_sidebar_sections, NetworkInfo, SidebarEntry, SidebarSections};
 use crate::io::rename::{RenameOptions, RenamePlan, RenameTarget};
-use crate::io::updater::{PreparedUpdate, ReleaseInfo};
+use crate::io::updater::{
+    detect_install_target_status, InstallTarget, PreparedUpdate, ReleaseInfo,
+};
 use crate::io::FileConflict;
 use pane::PaneState;
 use persist::{
@@ -273,6 +275,9 @@ pub enum UpdateStatus {
         downloaded: u64,
         total: Option<u64>,
     },
+    Extracting {
+        version: String,
+    },
     Downloaded(PathBuf),
     ReadyToInstall(PreparedUpdate),
     Error(String),
@@ -296,10 +301,13 @@ pub struct AppState {
     pub preview_settings: PreviewSettings,
     pub status_message: Option<String>,
     pub update_status: UpdateStatus,
+    pub install_target: InstallTarget,
     pub update_mirror_input: String,
     pub update_cancel: Option<Arc<AtomicBool>>,
     pub pending_silent_install: Option<PreparedUpdate>,
+    pub pending_immediate_restart: Option<PreparedUpdate>,
     pub silent_update_started: bool,
+    pub auto_restart_on_stage: bool,
     pub drag_drop: Option<DragDropState>,
     pub inline_rename: Option<InlineRenameState>,
     pub pending_inline_rename: Option<PendingInlineRename>,
@@ -327,10 +335,13 @@ impl AppState {
             preview_settings: PreviewSettings::default(),
             status_message: None,
             update_status: UpdateStatus::Idle,
+            install_target: detect_install_target_status(),
             update_mirror_input: String::new(),
             update_cancel: None,
             pending_silent_install: None,
+            pending_immediate_restart: None,
             silent_update_started: false,
+            auto_restart_on_stage: false,
             drag_drop: None,
             inline_rename: None,
             pending_inline_rename: None,
@@ -389,10 +400,13 @@ impl AppState {
             preview_settings,
             status_message: warning,
             update_status: UpdateStatus::Idle,
-            update_mirror_input: String::new(),
+            install_target: detect_install_target_status(),
+            update_mirror_input: persisted.update_mirror.clone(),
             update_cancel: None,
             pending_silent_install: None,
+            pending_immediate_restart: None,
             silent_update_started: false,
+            auto_restart_on_stage: false,
             drag_drop: None,
             inline_rename: None,
             pending_inline_rename: None,

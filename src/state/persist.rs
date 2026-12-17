@@ -341,6 +341,8 @@ pub struct PersistedAppState {
     pub column_widths: ColumnWidths,
     pub preferences: Preferences,
     pub preview_settings: PreviewSettings,
+    #[serde(default)]
+    pub update_mirror: String,
     pub favorites: Option<Vec<PersistedFavorite>>,
     pub quick_apps: Vec<PersistedFavorite>,
 }
@@ -355,6 +357,7 @@ impl Default for PersistedAppState {
             column_widths: ColumnWidths::default(),
             preferences: Preferences::default(),
             preview_settings: PreviewSettings::default(),
+            update_mirror: String::new(),
             favorites: None,
             quick_apps: Vec::new(),
         }
@@ -433,6 +436,7 @@ pub fn sanitize_state(
     state.column_widths = state.column_widths.clamped();
     state.preferences = state.preferences.clamped();
     state.preview_settings = state.preview_settings.clone().clamped();
+    state.update_mirror = state.update_mirror.trim().to_string();
 
     sanitize_pane(&mut state.left_pane, fallback_left);
     sanitize_pane(&mut state.right_pane, fallback_right);
@@ -505,6 +509,7 @@ pub fn snapshot_from_app_state(state: &AppState) -> PersistedAppState {
         column_widths: state.column_widths.clamped(),
         preferences: state.preferences.clamped(),
         preview_settings: state.preview_settings.clone().clamped(),
+        update_mirror: state.update_mirror_input.trim().to_string(),
         favorites: if state.sidebar.favorites_customized {
             Some(
                 state
@@ -675,6 +680,7 @@ mod tests {
                 markdown_default_rendered: false,
                 ..Default::default()
             },
+            update_mirror: "https://ghfast.top".to_string(),
             favorites: None,
             quick_apps: Vec::new(),
         };

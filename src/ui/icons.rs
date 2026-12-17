@@ -432,6 +432,7 @@ pub fn menu_icon_for_action(
         AppAction::ResetColumnWidths => Icon::RotateCcw,
         AppAction::OpenShortcutsHelp => Icon::Keyboard,
         AppAction::CheckForUpdates => Icon::Download,
+        AppAction::ApplyReadyUpdate => Icon::RefreshCw,
         AppAction::OpenAbout => Icon::Info,
         AppAction::IncreaseFileListFontSize => Icon::ZoomIn,
         AppAction::DecreaseFileListFontSize => Icon::ZoomOut,

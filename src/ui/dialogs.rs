@@ -1,6 +1,6 @@
 use crate::io::ops::validate_entry_name;
 use crate::io::rename::{build_rename_plan, RenameItemStatus, RenamePlan};
-use crate::io::updater::{PreparedUpdate, GITHUB_OWNER, GITHUB_REPO};
+use crate::io::updater::{InstallTarget, PreparedUpdate, GITHUB_OWNER, GITHUB_REPO};
 use crate::io::ConflictResolution;
 use crate::state::persist::{PreviewSettings, ThemeMode};
 use crate::state::{ActiveModal, PaneSide, UpdateStatus};
@@ -137,11 +137,18 @@ pub enum DialogAction {
         plan: RenamePlan,
     },
     CheckForUpdates,
+    StageAndInstallUpdate {
+        version: String,
+        url: String,
+        file_name: String,
+        restart_immediately: bool,
+    },
     DownloadUpdate {
         url: String,
         file_name: String,
     },
     CancelUpdateDownload,
+    MirrorInputChanged,
     OpenUrl(String),
     RevealDownloadedUpdate(PathBuf),
     RestartAndInstallUpdate(PreparedUpdate),
@@ -154,6 +161,7 @@ pub fn render_modal(
     ctx: &egui::Context,
     modal: &mut ActiveModal,
     update_status: &UpdateStatus,
+    install_target: &InstallTarget,
     update_mirror_input: &mut String,
 ) -> DialogAction {
     let esc_pressed = ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
@@ -1124,14 +1132,19 @@ pub fn render_modal(
                             .size(12.5)
                             .color(style.description_color),
                     );
-                    ui.add_sized(
+                    let mirror_resp = ui.add_sized(
                         [250.0, 26.0],
                         crate::ui::centered_singleline(update_mirror_input)
                             .hint_text("例如 https://ghfast.top/"),
                     );
+                    if mirror_resp.changed() && matches!(action, DialogAction::None) {
+                        action = DialogAction::MirrorInputChanged;
+                    }
                     let is_busy = matches!(
                         update_status,
-                        UpdateStatus::Checking | UpdateStatus::Downloading { .. }
+                        UpdateStatus::Checking
+                            | UpdateStatus::Downloading { .. }
+                            | UpdateStatus::Extracting { .. }
                     );
                     if ui
                         .add_enabled(!is_busy, modal_primary_button(&style, "检查更新"))
@@ -1145,7 +1158,7 @@ pub fn render_modal(
                     UpdateStatus::Idle => {
                         ui.label(
                             egui::RichText::new(
-                                "支持自动读取环境变量代理（HTTPS_PROXY / HTTP_PROXY）及可选镜像加速。",
+                                "支持自动读取环境变量代理（HTTPS_PROXY / HTTP_PROXY）及可选镜像加速（自动记住）。",
                             )
                             .size(12.0)
                             .color(style.description_color),
@@ -1182,14 +1195,59 @@ pub fn render_modal(
                                     .color(style.description_color),
                             );
                         }
+                        if matches!(install_target, InstallTarget::Translocated(_)) {
+                            ui.add_space(4.0);
+                            ui.colored_label(
+                                Color32::from_rgb(230, 180, 75),
+                                "提示：当前处于 macOS 临时隔离沙箱 (App Translocation)，请先在 Finder 中将 Luna Commander.app 移入 /Applications 文件夹后再启用自动替换更新。",
+                            );
+                        }
                         ui.add_space(6.0);
-                        ui.horizontal(|ui| {
+                        ui.horizontal_wrapped(|ui| {
                             if let Some(asset) = &info.asset {
-                                let size_text = format_bytes(asset.size);
-                                if ui
+                                let size_text = if asset.size > 0 {
+                                    format!(" ({})", format_bytes(asset.size))
+                                } else {
+                                    String::new()
+                                };
+                                let is_zip = asset.name.to_ascii_lowercase().ends_with(".zip");
+                                if is_zip && install_target.can_install_interactively() {
+                                    if ui
+                                        .add(modal_primary_button(
+                                            &style,
+                                            &format!("立即更新并重启{size_text}"),
+                                        ))
+                                        .clicked()
+                                    {
+                                        action = DialogAction::StageAndInstallUpdate {
+                                            version: info.version.clone(),
+                                            url: asset.download_url.clone(),
+                                            file_name: asset.name.clone(),
+                                            restart_immediately: true,
+                                        };
+                                    }
+                                    if ui
+                                        .add(modal_secondary_button(
+                                            &style,
+                                            if install_target.can_install_silently_on_exit() {
+                                                "后台暂存（退出自动更新）"
+                                            } else {
+                                                "仅下载并准备更新"
+                                            },
+                                        ))
+                                        .clicked()
+                                    {
+                                        action = DialogAction::StageAndInstallUpdate {
+                                            version: info.version.clone(),
+                                            url: asset.download_url.clone(),
+                                            file_name: asset.name.clone(),
+                                            restart_immediately: false,
+                                        };
+                                    }
+                                } else if ui
                                     .add(modal_primary_button(
                                         &style,
-                                        &format!("下载安装包 ({size_text})"),
+                                        &format!("下载安装包{size_text}"),
                                     ))
                                     .clicked()
                                 {
@@ -1207,9 +1265,8 @@ pub fn render_modal(
                                     .color(style.description_color),
                                 );
                             }
-                            ui.add_space(8.0);
                             if ui
-                                .add(modal_secondary_button(&style, "浏览器打开该版本"))
+                                .add(modal_secondary_button(&style, "浏览器打开"))
                                 .clicked()
                             {
                                 action = DialogAction::OpenUrl(info.html_url.clone());
@@ -1222,12 +1279,12 @@ pub fn render_modal(
                             .map(|t| (*downloaded as f32 / t as f32).clamp(0.0, 1.0));
                         let label = match total {
                             Some(t) if *t > 0 => format!(
-                                "正在下载：{} / {} ({:.0}%)",
+                                "正在下载更新包：{} / {} ({:.0}%)",
                                 format_bytes(*downloaded),
                                 format_bytes(*t),
                                 frac.unwrap_or(0.0) * 100.0
                             ),
-                            _ => format!("正在下载：{}", format_bytes(*downloaded)),
+                            _ => format!("正在下载更新包：{}", format_bytes(*downloaded)),
                         };
                         ui.horizontal(|ui| {
                             ui.add(
@@ -1241,10 +1298,22 @@ pub fn render_modal(
                             }
                         });
                     }
+                    UpdateStatus::Extracting { version } => {
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "正在解压并校验更新包 v{version}..."
+                                ))
+                                .size(12.5)
+                                .color(style.description_color),
+                            );
+                        });
+                    }
                     UpdateStatus::Downloaded(path) => {
                         ui.colored_label(
                             Color32::from_rgb(46, 160, 67),
-                            format!("下载完成：{}", path.display()),
+                            format!("安装包已保存至：{}", path.display()),
                         );
                         ui.add_space(6.0);
                         if ui
@@ -1255,20 +1324,36 @@ pub fn render_modal(
                         }
                     }
                     UpdateStatus::ReadyToInstall(prepared) => {
-                        ui.colored_label(
-                            Color32::from_rgb(46, 160, 67),
+                        let hint = if install_target.can_install_silently_on_exit() {
                             format!(
-                                "新版本 v{} 已静默下载就绪，重启即可完成更新。",
+                                "新版本 v{} 已解压校验就绪！可立即重启生效，或关闭软件时自动静默完成更新。",
                                 prepared.version
-                            ),
-                        );
+                            )
+                        } else {
+                            format!(
+                                "新版本 v{} 已解压校验就绪！点击下方按钮授权并重启完成更新。",
+                                prepared.version
+                            )
+                        };
+                        ui.colored_label(Color32::from_rgb(46, 160, 67), hint);
                         ui.add_space(6.0);
-                        if ui
-                            .add(modal_primary_button(&style, "立即重启更新"))
-                            .clicked()
-                        {
-                            action = DialogAction::RestartAndInstallUpdate(prepared.clone());
-                        }
+                        ui.horizontal(|ui| {
+                            if ui
+                                .add(modal_primary_button(&style, "立即重启完成更新"))
+                                .clicked()
+                            {
+                                action = DialogAction::RestartAndInstallUpdate(prepared.clone());
+                            }
+                            ui.add_space(8.0);
+                            if ui
+                                .add(modal_secondary_button(&style, "打开缓存包目录"))
+                                .clicked()
+                            {
+                                action = DialogAction::RevealDownloadedUpdate(
+                                    prepared.archive_path.clone(),
+                                );
+                            }
+                        });
                     }
                     UpdateStatus::Error(err) => {
                         ui.colored_label(Color32::from_rgb(220, 75, 75), format!("更新失败：{err}"));
@@ -1958,7 +2043,13 @@ mod tests {
                     ThemeMode::Dark,
                     crate::state::persist::AccentColor::LunaPurple,
                 );
-                let _ = render_modal(ui.ctx(), &mut modal, &UpdateStatus::Idle, &mut String::new());
+                let _ = render_modal(
+                    ui.ctx(),
+                    &mut modal,
+                    &UpdateStatus::Idle,
+                    &InstallTarget::Unsupported("test".to_string()),
+                    &mut String::new(),
+                );
             });
             out.textures_delta.clear();
             let win_rect = ctx.memory(|m| {
@@ -2016,7 +2107,13 @@ mod tests {
                     ThemeMode::Dark,
                     crate::state::persist::AccentColor::LunaPurple,
                 );
-                let _ = render_modal(ui.ctx(), &mut modal, &UpdateStatus::Idle, &mut String::new());
+                let _ = render_modal(
+                    ui.ctx(),
+                    &mut modal,
+                    &UpdateStatus::Idle,
+                    &InstallTarget::Unsupported("test".to_string()),
+                    &mut String::new(),
+                );
             });
             out.textures_delta.clear();
 

@@ -118,6 +118,17 @@ Prebuilt **macOS (`.app`)** and **Windows (`x86_64`)** archives are built automa
 
 ## Changelog
 
+### v0.1.12
+- **Added**:
+  - Unified **Stage-and-Apply** online & silent update pipeline (`src/io/updater.rs`): manual update checks (`About` / `Check for Updates`) and startup silent checks now share the same background download, Zip-Slip validation, native macOS `ditto -x -k` extraction, quarantine clearance (`xattr -cr`), `codesign` verification/ad-hoc fallback, and staged payload preparation.
+  - One-click **立即更新并重启** (Install & Restart) and **后台暂存（退出自动更新）** (Stage in Background) actions in the About/Update modal, plus a right-aligned **新版本 vX.Y.Z · 重启更新** badge button in the top icon toolbar when a staged update is ready.
+  - Install-target permission & translocation detection (`InstallTarget`): supports native macOS `osascript` administrator elevation and Windows PowerShell `-Verb RunAs` UAC elevation when installed in protected directories (`/Applications`, `C:\Program Files`), and displays guidance when running under macOS `AppTranslocation`.
+  - Persistent `update_mirror` storage in `state.json` (`PersistedAppState::update_mirror`) so startup silent updates automatically honor configured mirror prefixes.
+- **Fixed**:
+  - Fixed a POSIX `/bin/sh` syntax error (`; ;`) in `apply_staged_update` when `relaunch = false` (`on_exit()`), replacing inline shell commands with standalone detached `apply_update.sh` (`process_group(0)`, atomic `.update_bak` backup/rollback, and `last_update.log`) and `apply_update.ps1` (`CREATE_NO_WINDOW` with retry/rollback) scripts.
+  - Fixed `status_bar_height` collapsing to `0.0` when `status_message` was empty, which previously clipped the bottom ready-to-update banner behind the dual file panes.
+  - Prevented opening `Check for Updates` from overwriting an already-staged `ReadyToInstall` update back to manual `.zip` download mode.
+
 ### v0.1.11
 - **Added**:
   - Modularized built-in preview & media architecture (`src/io/preview/`):

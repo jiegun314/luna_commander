@@ -478,20 +478,46 @@ impl FileManagerApp {
                 IoEvent::UpdateDownloadProgress { downloaded, total } => {
                     self.state.update_status = UpdateStatus::Downloading { downloaded, total };
                 }
+                IoEvent::UpdateExtracting { version } => {
+                    self.state.update_status = UpdateStatus::Extracting { version };
+                }
                 IoEvent::UpdateDownloadFinished { result } => {
                     self.state.update_cancel = None;
+                    self.state.auto_restart_on_stage = false;
                     self.state.update_status = match result {
                         Ok(path) => UpdateStatus::Downloaded(path),
                         Err(err) => UpdateStatus::Error(err),
                     };
                 }
+                IoEvent::UpdateStageFinished { result } => {
+                    self.state.update_cancel = None;
+                    let restart_now = std::mem::take(&mut self.state.auto_restart_on_stage);
+                    match result {
+                        Ok(prepared) => {
+                            if self.state.install_target.can_install_silently_on_exit() {
+                                self.state.pending_silent_install = Some(prepared.clone());
+                            }
+                            self.state.update_status =
+                                UpdateStatus::ReadyToInstall(prepared.clone());
+                            if restart_now {
+                                self.state.pending_immediate_restart = Some(prepared);
+                            }
+                        }
+                        Err(err) => {
+                            self.state.update_status = UpdateStatus::Error(err);
+                        }
+                    }
+                }
                 IoEvent::SilentUpdateStaged { result } => {
                     if let Ok(Some(prepared)) = result {
-                        if crate::io::updater::detect_install_target().is_some() {
+                        if self.state.install_target.can_install_silently_on_exit() {
                             self.state.pending_silent_install = Some(prepared.clone());
+                        }
+                        if self.state.install_target.can_install_interactively() {
                             self.state.update_status = UpdateStatus::ReadyToInstall(prepared);
                         } else {
-                            self.state.update_status = UpdateStatus::Downloaded(prepared.archive_path);
+                            self.state.update_status =
+                                UpdateStatus::Downloaded(prepared.archive_path);
                         }
                     }
                 }
@@ -913,15 +939,29 @@ impl FileManagerApp {
             }
             AppAction::CheckForUpdates => {
                 self.state.modal = Some(ActiveModal::About);
-                self.state.update_status = UpdateStatus::Checking;
-                let mirror = self.state.update_mirror_input.trim().to_string();
-                let mirror_prefix = if mirror.is_empty() {
-                    None
-                } else {
-                    Some(mirror)
-                };
-                self.worker
-                    .send(IoCommand::CheckForUpdates { mirror_prefix });
+                let already_active_or_ready = matches!(
+                    self.state.update_status,
+                    UpdateStatus::Checking
+                        | UpdateStatus::Downloading { .. }
+                        | UpdateStatus::Extracting { .. }
+                        | UpdateStatus::ReadyToInstall(_)
+                );
+                if !already_active_or_ready {
+                    self.state.update_status = UpdateStatus::Checking;
+                    let mirror = self.state.update_mirror_input.trim().to_string();
+                    let mirror_prefix = if mirror.is_empty() {
+                        None
+                    } else {
+                        Some(mirror)
+                    };
+                    self.worker
+                        .send(IoCommand::CheckForUpdates { mirror_prefix });
+                }
+            }
+            AppAction::ApplyReadyUpdate => {
+                if let UpdateStatus::ReadyToInstall(prepared) = self.state.update_status.clone() {
+                    self.restart_and_install_update(prepared, ctx);
+                }
             }
             AppAction::OpenAbout => {
                 self.state.modal = Some(ActiveModal::About);
@@ -1076,13 +1116,17 @@ impl FileManagerApp {
         prepared: crate::io::updater::PreparedUpdate,
         ctx: &egui::Context,
     ) {
-        let Some(target) = crate::io::updater::detect_install_target() else {
+        if !self.state.install_target.can_install_interactively() {
             self.state.update_status = UpdateStatus::Downloaded(prepared.archive_path);
             self.state.status_message =
                 Some("当前运行路径不支持直接自替换，请从“关于”窗口打开安装包。".to_string());
             return;
-        };
-        match crate::io::updater::apply_staged_update(&prepared.staged_payload, &target, true) {
+        }
+        match crate::io::updater::apply_staged_update(
+            &prepared.staged_payload,
+            &self.state.install_target,
+            true,
+        ) {
             Ok(()) => {
                 self.state.pending_silent_install = None;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -1586,6 +1630,9 @@ impl eframe::App for FileManagerApp {
         let size = ctx.content_rect().size();
         self.state.sync_window_size(size.x, size.y);
         self.drain_worker_events();
+        if let Some(prepared) = self.state.pending_immediate_restart.take() {
+            self.restart_and_install_update(prepared, ctx);
+        }
         self.sync_watched_dirs();
         self.sync_preview_cursor();
         self.flush_debounced_save();
@@ -1599,9 +1646,13 @@ impl eframe::App for FileManagerApp {
             let _ = save_state_to_dir(dir, &snapshot);
         }
         if let Some(prepared) = self.state.pending_silent_install.take()
-            && let Some(target) = crate::io::updater::detect_install_target()
+            && self.state.install_target.can_install_silently_on_exit()
         {
-            let _ = crate::io::updater::apply_staged_update(&prepared.staged_payload, &target, false);
+            let _ = crate::io::updater::apply_staged_update(
+                &prepared.staged_payload,
+                &self.state.install_target,
+                false,
+            );
         }
     }
 
@@ -1760,7 +1811,9 @@ impl eframe::App for FileManagerApp {
             let active_side = self.state.active_side;
 
             let task_bar_height = if !self.state.tasks.is_empty() { 26.0 } else { 0.0 };
-            let status_bar_height = if self.state.status_message.is_some() { 24.0 } else { 0.0 };
+            let has_bottom_bar = self.state.status_message.is_some()
+                || matches!(self.state.update_status, UpdateStatus::ReadyToInstall(_));
+            let status_bar_height = if has_bottom_bar { 24.0 } else { 0.0 };
             let available_height = ui.available_height() - task_bar_height - status_bar_height;
 
             ui.allocate_ui_with_layout(
@@ -2007,6 +2060,7 @@ impl eframe::App for FileManagerApp {
                 ui.ctx(),
                 &mut modal,
                 &self.state.update_status,
+                &self.state.install_target,
                 &mut self.state.update_mirror_input,
             ) {
                 DialogAction::None => {
@@ -2145,6 +2199,7 @@ impl eframe::App for FileManagerApp {
                 }
                 DialogAction::CheckForUpdates => {
                     self.state.modal = Some(modal);
+                    self.state.auto_restart_on_stage = false;
                     self.state.update_status = UpdateStatus::Checking;
                     let mirror = self.state.update_mirror_input.trim().to_string();
                     let mirror_prefix = if mirror.is_empty() {
@@ -2155,10 +2210,39 @@ impl eframe::App for FileManagerApp {
                     self.worker
                         .send(IoCommand::CheckForUpdates { mirror_prefix });
                 }
+                DialogAction::StageAndInstallUpdate {
+                    version,
+                    url,
+                    file_name,
+                    restart_immediately,
+                } => {
+                    self.state.modal = Some(modal);
+                    let cancel_flag = Arc::new(AtomicBool::new(false));
+                    self.state.update_cancel = Some(cancel_flag.clone());
+                    self.state.auto_restart_on_stage = restart_immediately;
+                    self.state.update_status = UpdateStatus::Downloading {
+                        downloaded: 0,
+                        total: None,
+                    };
+                    let mirror = self.state.update_mirror_input.trim().to_string();
+                    let mirror_prefix = if mirror.is_empty() {
+                        None
+                    } else {
+                        Some(mirror)
+                    };
+                    self.worker.send(IoCommand::StageUpdate {
+                        version,
+                        url,
+                        file_name,
+                        mirror_prefix,
+                        cancel_flag,
+                    });
+                }
                 DialogAction::DownloadUpdate { url, file_name } => {
                     self.state.modal = Some(modal);
                     let cancel_flag = Arc::new(AtomicBool::new(false));
                     self.state.update_cancel = Some(cancel_flag.clone());
+                    self.state.auto_restart_on_stage = false;
                     self.state.update_status = UpdateStatus::Downloading {
                         downloaded: 0,
                         total: None,
@@ -2180,9 +2264,14 @@ impl eframe::App for FileManagerApp {
                 }
                 DialogAction::CancelUpdateDownload => {
                     self.state.modal = Some(modal);
+                    self.state.auto_restart_on_stage = false;
                     if let Some(flag) = &self.state.update_cancel {
                         flag.store(true, Ordering::Relaxed);
                     }
+                }
+                DialogAction::MirrorInputChanged => {
+                    self.state.modal = Some(modal);
+                    self.mark_state_dirty();
                 }
                 DialogAction::OpenUrl(url) => {
                     self.state.modal = Some(modal);

@@ -3503,7 +3503,7 @@ dependencies = [
 
 [[package]]
 name = "tc-egui"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "crossbeam-channel",
  "directories",

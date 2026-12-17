@@ -717,6 +717,28 @@ pub fn render_icon_toolbar(
                 false,
                 &mut triggered,
             );
+
+            if let crate::state::UpdateStatus::ReadyToInstall(ref prepared) = state.update_status {
+                let enabled = can_execute_action(state, AppAction::ApplyReadyUpdate, text_input_focused);
+                let green = egui::Color32::from_rgb(46, 160, 67);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ghost_toolbar_button(
+                        ui,
+                        state.preferences.theme_mode,
+                        Icon::RefreshCw,
+                        &format!("新版本 v{} · 重启更新", prepared.version),
+                        true,
+                        enabled,
+                        Some(green),
+                        Some(green),
+                    )
+                    .on_hover_text("新版本已在后台下载并解压就绪，点击立即重启完成更新")
+                    .clicked()
+                    {
+                        triggered = Some(AppAction::ApplyReadyUpdate);
+                    }
+                });
+            }
         });
         let rect = ui.max_rect();
         ui.painter().hline(

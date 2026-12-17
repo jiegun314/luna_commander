@@ -96,6 +96,13 @@ pub enum IoCommand {
         mirror_prefix: Option<String>,
         cancel_flag: Arc<AtomicBool>,
     },
+    StageUpdate {
+        version: String,
+        url: String,
+        file_name: String,
+        mirror_prefix: Option<String>,
+        cancel_flag: Arc<AtomicBool>,
+    },
     CheckAndStageSilentUpdate {
         mirror_prefix: Option<String>,
         cancel_flag: Arc<AtomicBool>,
@@ -295,8 +302,14 @@ pub enum IoEvent {
         downloaded: u64,
         total: Option<u64>,
     },
+    UpdateExtracting {
+        version: String,
+    },
     UpdateDownloadFinished {
         result: Result<PathBuf, String>,
+    },
+    UpdateStageFinished {
+        result: Result<PreparedUpdate, String>,
     },
     SilentUpdateStaged {
         result: Result<Option<PreparedUpdate>, String>,
