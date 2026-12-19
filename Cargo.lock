@@ -3503,7 +3503,7 @@ dependencies = [
 
 [[package]]
 name = "tc-egui"
-version = "0.1.12"
+version = "0.1.13"
 dependencies = [
  "crossbeam-channel",
  "directories",
@@ -3520,6 +3520,7 @@ dependencies = [
  "notify",
  "objc2 0.6.5",
  "objc2-foundation 0.3.2",
+ "raw-window-handle",
  "regex",
  "serde",
  "serde_json",

@@ -1,6 +1,6 @@
 [package]
 name = "tc-egui"
-version = "0.1.12"
+version = "0.1.13"
 edition = "2024"
 
 [[bin]]
@@ -16,6 +16,7 @@ egui_commonmark = "0.25"
 
 # 后台 I/O 线程通信与跨平台系统能力
 crossbeam-channel = "0.5"
+raw-window-handle = "0.6"
 trash = "5"
 notify = "8"
 directories = "6"

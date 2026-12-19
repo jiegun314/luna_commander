@@ -105,6 +105,37 @@ pub fn is_valid_drop_target(items: &[DragItemPreview], target_dir: &Path) -> boo
     true
 }
 
+/// Pure helper returning `true` when an active drag pointer has moved onto or past the
+/// window viewport edge, indicating the user is dragging files out of the application window.
+pub fn is_pointer_leaving_window(
+    viewport_rect: [f32; 4],
+    hover_pos: Option<[f32; 2]>,
+    latest_pos: Option<[f32; 2]>,
+) -> bool {
+    const EDGE_MARGIN: f32 = 3.0;
+    let Some([x, y]) = hover_pos else {
+        return true;
+    };
+    let [min_x, min_y, max_x, max_y] = viewport_rect;
+    let _ = latest_pos;
+    x <= min_x + EDGE_MARGIN
+        || x >= max_x - EDGE_MARGIN
+        || y <= min_y + EDGE_MARGIN
+        || y >= max_y - EDGE_MARGIN
+}
+
+/// Extracts unique filesystem paths from external OS `DroppedFileHandle` events.
+pub fn collect_dropped_paths(dropped: &[egui::DroppedFileHandle]) -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    for file in dropped {
+        let p = file.path();
+        if !p.as_os_str().is_empty() && !paths.iter().any(|existing: &PathBuf| existing == p) {
+            paths.push(p.to_path_buf());
+        }
+    }
+    paths
+}
+
 /// Which pane currently holds keyboard focus.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum PaneSide {
@@ -575,5 +606,63 @@ mod tests {
         ));
         assert!(is_valid_drop_target(&items, Path::new("/tmp/src/folder_b")));
         assert!(is_valid_drop_target(&items, Path::new("/tmp/dst")));
+    }
+
+    #[derive(Debug)]
+    struct DummyDroppedFile(PathBuf);
+
+    impl egui::DroppedFile for DummyDroppedFile {
+        fn path(&self) -> &Path {
+            &self.0
+        }
+
+        fn bytes(&self) -> Result<Vec<u8>, String> {
+            Err("unused in test".to_string())
+        }
+    }
+
+    #[test]
+    fn collect_dropped_paths_deduplicates_and_skips_empty_paths() {
+        let dropped: Vec<egui::DroppedFileHandle> = vec![
+            std::sync::Arc::new(DummyDroppedFile(PathBuf::from("/tmp/a.txt"))),
+            std::sync::Arc::new(DummyDroppedFile(PathBuf::new())),
+            std::sync::Arc::new(DummyDroppedFile(PathBuf::from("/tmp/a.txt"))),
+            std::sync::Arc::new(DummyDroppedFile(PathBuf::from("/tmp/b_dir"))),
+        ];
+        assert_eq!(
+            collect_dropped_paths(&dropped),
+            vec![PathBuf::from("/tmp/a.txt"), PathBuf::from("/tmp/b_dir")]
+        );
+    }
+
+    #[test]
+    fn is_pointer_leaving_window_detects_edges_and_outside_hover() {
+        let vp = [0.0, 0.0, 1280.0, 800.0];
+        assert!(!is_pointer_leaving_window(
+            vp,
+            Some([640.0, 400.0]),
+            Some([640.0, 400.0])
+        ));
+        assert!(is_pointer_leaving_window(
+            vp,
+            Some([1.0, 400.0]),
+            Some([1.0, 400.0])
+        ));
+        assert!(is_pointer_leaving_window(
+            vp,
+            Some([1279.0, 400.0]),
+            Some([1279.0, 400.0])
+        ));
+        assert!(is_pointer_leaving_window(
+            vp,
+            Some([640.0, 2.0]),
+            Some([640.0, 2.0])
+        ));
+        assert!(is_pointer_leaving_window(
+            vp,
+            Some([640.0, 799.0]),
+            Some([640.0, 799.0])
+        ));
+        assert!(is_pointer_leaving_window(vp, None, Some([10.0, 400.0])));
     }
 }

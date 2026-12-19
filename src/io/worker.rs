@@ -43,13 +43,13 @@ impl IoWorker {
                     match cmd {
                         IoCommand::ReadDir { pane, tab_id, path } => {
                             let result = dir::read_dir_entries(&path);
-                            let disk_free_bytes = platform::disk_available_bytes(&path);
+                            let disk_space = platform::disk_space_info(&path);
                             let _ = worker_event_tx.send(IoEvent::DirLoaded {
                                 pane,
                                 tab_id,
                                 path,
                                 result,
-                                disk_free_bytes,
+                                disk_space,
                             });
                             worker_ctx.request_repaint();
                         }
@@ -271,12 +271,14 @@ impl IoWorker {
                             inner_dir,
                         } => {
                             let result = read_archive_dir(&archive_path, &inner_dir);
+                            let disk_space = platform::disk_space_info(&archive_path);
                             let _ = worker_event_tx.send(IoEvent::ArchiveDirLoaded {
                                 pane,
                                 tab_id,
                                 archive_path,
                                 inner_dir,
                                 result,
+                                disk_space,
                             });
                             worker_ctx.request_repaint();
                         }

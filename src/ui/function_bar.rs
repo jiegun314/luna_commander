@@ -1,5 +1,7 @@
 use crate::state::actions::{can_execute_action, AppAction};
+use crate::state::persist::ThemeMode;
 use crate::state::AppState;
+use crate::ui::theme::palette_with_accent;
 
 /// Renders the Total Commander-style bottom Function Key Bar (`F3`–`F8`).
 ///
@@ -60,6 +62,9 @@ pub fn render_function_key_bar(
         bottom: 6,
     });
 
+    let pal = palette_with_accent(state.preferences.theme_mode, state.preferences.accent_color);
+    let is_dark = state.preferences.theme_mode == ThemeMode::Dark;
+
     egui::Panel::bottom("function_key_bar")
         .frame(panel_frame)
         .resizable(false)
@@ -67,27 +72,164 @@ pub fn render_function_key_bar(
         .show(ui, |ui| {
             let s = ui.style_mut();
             s.spacing.item_spacing.x = 8.0;
+            s.spacing.item_spacing.y = 0.0;
+            s.spacing.button_padding = egui::vec2(8.0, 2.0);
+            s.visuals.widgets.noninteractive.expansion = 0.0;
             s.visuals.widgets.inactive.expansion = 0.0;
             s.visuals.widgets.hovered.expansion = 0.0;
             s.visuals.widgets.active.expansion = 0.0;
+            s.visuals.widgets.open.expansion = 0.0;
 
+            let btn_height = 26.0;
             ui.columns(items.len(), |cols| {
                 for (idx, (action, label, tooltip)) in items.iter().enumerate() {
                     let enabled = can_execute_action(state, *action, text_input_focused);
-                    cols[idx].centered_and_justified(|ui| {
-                        let btn =
-                            egui::Button::new(*label).corner_radius(egui::CornerRadius::same(5));
-                        if ui
-                            .add_enabled(enabled, btn)
-                            .on_hover_text(*tooltip)
-                            .clicked()
-                        {
-                            triggered = Some(*action);
-                        }
-                    });
+                    let is_delete = *action == AppAction::TrashDelete;
+                    cols[idx].set_min_height(btn_height);
+                    cols[idx].set_max_height(btn_height);
+                    let col_w = cols[idx].available_width();
+                    let btn_size = egui::vec2(col_w, btn_height);
+
+                    let btn = if is_delete {
+                        let base = pal.error_color;
+                        let (bg_idle, border_idle, fg) = if enabled {
+                            (
+                                base.gamma_multiply(if is_dark { 0.22 } else { 0.14 }),
+                                base.gamma_multiply(0.65),
+                                if is_dark { pal.danger_hover } else { base },
+                            )
+                        } else {
+                            (
+                                base.gamma_multiply(0.08),
+                                base.gamma_multiply(0.25),
+                                base.gamma_multiply(0.45),
+                            )
+                        };
+                        let s = cols[idx].style_mut();
+                        s.visuals.widgets.inactive.weak_bg_fill = bg_idle;
+                        s.visuals.widgets.inactive.bg_fill = bg_idle;
+                        s.visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1.0, border_idle);
+                        s.visuals.widgets.hovered.weak_bg_fill =
+                            base.gamma_multiply(if is_dark { 0.36 } else { 0.24 });
+                        s.visuals.widgets.hovered.bg_fill =
+                            base.gamma_multiply(if is_dark { 0.36 } else { 0.24 });
+                        s.visuals.widgets.hovered.bg_stroke =
+                            egui::Stroke::new(1.0, pal.danger_hover);
+                        s.visuals.widgets.active.weak_bg_fill =
+                            base.gamma_multiply(if is_dark { 0.48 } else { 0.32 });
+                        s.visuals.widgets.active.bg_fill =
+                            base.gamma_multiply(if is_dark { 0.48 } else { 0.32 });
+                        s.visuals.widgets.active.bg_stroke =
+                            egui::Stroke::new(1.0, pal.danger_hover);
+
+                        egui::Button::new(egui::RichText::new(*label).color(fg).strong())
+                            .min_size(btn_size)
+                            .corner_radius(egui::CornerRadius::same(5))
+                    } else {
+                        egui::Button::new(*label)
+                            .min_size(btn_size)
+                            .corner_radius(egui::CornerRadius::same(5))
+                    };
+                    if cols[idx]
+                        .add_enabled(enabled, btn)
+                        .on_hover_text(*tooltip)
+                        .clicked()
+                    {
+                        triggered = Some(*action);
+                    }
                 }
             });
         });
 
     triggered
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::fonts::build_font_definitions;
+    use std::path::PathBuf;
+
+    #[test]
+    fn function_key_bar_height_does_not_jitter_on_delete_hover() {
+        let ctx = egui::Context::default();
+        ctx.set_fonts(build_font_definitions(&[]));
+        let state = AppState::new(PathBuf::from("/tmp"), PathBuf::from("/tmp"));
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0));
+
+        let mut bar_heights = Vec::new();
+        let mut delete_pos = egui::pos2(1180.0, 781.0);
+
+        for (frame_idx, pointer) in [
+            None,
+            Some(egui::pos2(1180.0, 781.0)),
+            Some(egui::pos2(1180.0, 781.0)),
+            Some(egui::pos2(600.0, 400.0)),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let events = pointer
+                .map(|p| vec![egui::Event::PointerMoved(p)])
+                .unwrap_or_default();
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    time: Some(frame_idx as f64 * 0.016),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    let _ = render_function_key_bar(ui, &state, false);
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        ui.label("panes");
+                    });
+                },
+            );
+            out.textures_delta.clear();
+
+            let rect = egui::containers::panel::PanelState::load(
+                &ctx,
+                egui::Id::new("function_key_bar"),
+            )
+            .expect("function_key_bar PanelState")
+            .outer_rect;
+            bar_heights.push(rect.height());
+            delete_pos = egui::pos2(rect.right() - 80.0, rect.center().y);
+        }
+
+        // Also hover at the exact computed center of the delete button.
+        for frame_idx in 4..6 {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    time: Some(frame_idx as f64 * 0.016),
+                    events: vec![egui::Event::PointerMoved(delete_pos)],
+                    ..Default::default()
+                },
+                |ui| {
+                    let _ = render_function_key_bar(ui, &state, false);
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        ui.label("panes");
+                    });
+                },
+            );
+            out.textures_delta.clear();
+            let rect = egui::containers::panel::PanelState::load(
+                &ctx,
+                egui::Id::new("function_key_bar"),
+            )
+            .expect("function_key_bar PanelState")
+            .outer_rect;
+            bar_heights.push(rect.height());
+        }
+
+        let first = bar_heights[0];
+        for (i, h) in bar_heights.iter().enumerate() {
+            assert!(
+                (*h - first).abs() < 0.01,
+                "frame {i}: function_key_bar height jittered ({first} vs {h}), all={bar_heights:?}"
+            );
+        }
+    }
 }

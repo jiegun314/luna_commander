@@ -207,7 +207,7 @@ pub enum IoEvent {
         tab_id: u64,
         path: PathBuf,
         result: Result<Vec<DirEntryInfo>, String>,
-        disk_free_bytes: Option<u64>,
+        disk_space: Option<platform::DiskSpaceInfo>,
     },
     PathResolved {
         pane: PaneSide,
@@ -286,6 +286,7 @@ pub enum IoEvent {
         archive_path: PathBuf,
         inner_dir: String,
         result: Result<Vec<DirEntryInfo>, String>,
+        disk_space: Option<platform::DiskSpaceInfo>,
     },
     ExtractFinished {
         task_id: u64,

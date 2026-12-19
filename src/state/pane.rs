@@ -1,5 +1,6 @@
 use crate::io::archive::ArchiveLocation;
 use crate::io::dir::sort_entries;
+use crate::io::platform::DiskSpaceInfo;
 use crate::io::DirEntryInfo;
 use std::collections::HashSet;
 use std::path::{Component, Path, PathBuf};
@@ -116,7 +117,7 @@ pub struct TabState {
     pub show_hidden: bool,
     pub lock_mode: TabLockMode,
     pub locked_root: Option<PathBuf>,
-    pub disk_free_bytes: Option<u64>,
+    pub disk_space: Option<DiskSpaceInfo>,
 }
 
 impl TabState {
@@ -147,7 +148,7 @@ impl TabState {
             show_hidden: false,
             lock_mode: TabLockMode::Unlocked,
             locked_root: None,
-            disk_free_bytes: None,
+            disk_space: None,
         }
     }
 

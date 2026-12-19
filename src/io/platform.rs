@@ -215,8 +215,27 @@ pub fn default_downloads_dir() -> PathBuf {
         .unwrap_or_else(std::env::temp_dir)
 }
 
-/// Returns available disk space (in bytes) for the volume containing `path`.
-pub fn disk_available_bytes(path: &Path) -> Option<u64> {
+/// Capacity snapshot (in bytes) for the volume containing a given path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DiskSpaceInfo {
+    pub total_bytes: u64,
+    pub used_bytes: u64,
+    pub available_bytes: u64,
+}
+
+impl DiskSpaceInfo {
+    /// Clamped disk occupancy ratio in `0.0..=1.0`.
+    pub fn usage_ratio(&self) -> f32 {
+        if self.total_bytes == 0 {
+            0.0
+        } else {
+            (self.used_bytes as f64 / self.total_bytes as f64).clamp(0.0, 1.0) as f32
+        }
+    }
+}
+
+/// Queries total, used, and available disk space (in bytes) for the volume containing `path`.
+pub fn disk_space_info(path: &Path) -> Option<DiskSpaceInfo> {
     let mut probe = path;
     while !probe.exists() {
         probe = probe.parent()?;
@@ -238,7 +257,21 @@ pub fn disk_available_bytes(path: &Path) -> Option<u64> {
         } else {
             stat.f_bsize as u64
         };
-        Some((stat.f_bavail as u64).saturating_mul(block_size))
+        #[allow(clippy::unnecessary_cast)]
+        let total_bytes = (stat.f_blocks as u64).saturating_mul(block_size);
+        if total_bytes == 0 {
+            return None;
+        }
+        #[allow(clippy::unnecessary_cast)]
+        let available_bytes = (stat.f_bavail as u64)
+            .saturating_mul(block_size)
+            .min(total_bytes);
+        let used_bytes = total_bytes.saturating_sub(available_bytes);
+        Some(DiskSpaceInfo {
+            total_bytes,
+            used_bytes,
+            available_bytes,
+        })
     }
 
     #[cfg(windows)]
@@ -261,16 +294,23 @@ pub fn disk_available_bytes(path: &Path) -> Option<u64> {
             .chain(std::iter::once(0))
             .collect();
         let mut free_available: u64 = 0;
+        let mut total_bytes: u64 = 0;
         let ok = unsafe {
             GetDiskFreeSpaceExW(
                 wide.as_ptr(),
                 &mut free_available,
-                std::ptr::null_mut(),
+                &mut total_bytes,
                 std::ptr::null_mut(),
             )
         };
-        if ok != 0 {
-            Some(free_available)
+        if ok != 0 && total_bytes > 0 {
+            let available_bytes = free_available.min(total_bytes);
+            let used_bytes = total_bytes.saturating_sub(available_bytes);
+            Some(DiskSpaceInfo {
+                total_bytes,
+                used_bytes,
+                available_bytes,
+            })
         } else {
             None
         }
@@ -647,19 +687,252 @@ fn parse_windows_ipconfig(output: &str) -> NetworkInfo {
     best.unwrap_or_default()
 }
 
+/// Outcome of attempting to start a native OS drag-out session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NativeDragOutcome {
+    Started,
+    Unsupported,
+    Failed(String),
+}
+
+#[cfg(target_os = "macos")]
+mod native_drag {
+    use super::NativeDragOutcome;
+    use objc2::encode::{Encode, Encoding, RefEncode};
+    use objc2::rc::Retained;
+    use objc2::runtime::AnyObject;
+    use objc2::{class, define_class, msg_send, MainThreadMarker, MainThreadOnly};
+    use objc2_foundation::{NSObject, NSString};
+    use raw_window_handle::RawWindowHandle;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::OnceLock;
+
+    const NS_DRAG_OPERATION_COPY: usize = 1;
+    const NS_DRAG_OPERATION_MOVE: usize = 16;
+
+    static NATIVE_DRAG_MOVED: AtomicBool = AtomicBool::new(false);
+    static DRAG_REPAINT_CTX: OnceLock<egui::Context> = OnceLock::new();
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct NSPoint {
+        x: f64,
+        y: f64,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct NSSize {
+        width: f64,
+        height: f64,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct NSRect {
+        origin: NSPoint,
+        size: NSSize,
+    }
+
+    unsafe impl Encode for NSPoint {
+        const ENCODING: Encoding = Encoding::Struct("CGPoint", &[f64::ENCODING, f64::ENCODING]);
+    }
+    unsafe impl RefEncode for NSPoint {
+        const ENCODING_REF: Encoding = Encoding::Pointer(&Self::ENCODING);
+    }
+    unsafe impl Encode for NSSize {
+        const ENCODING: Encoding = Encoding::Struct("CGSize", &[f64::ENCODING, f64::ENCODING]);
+    }
+    unsafe impl RefEncode for NSSize {
+        const ENCODING_REF: Encoding = Encoding::Pointer(&Self::ENCODING);
+    }
+    unsafe impl Encode for NSRect {
+        const ENCODING: Encoding =
+            Encoding::Struct("CGRect", &[NSPoint::ENCODING, NSSize::ENCODING]);
+    }
+    unsafe impl RefEncode for NSRect {
+        const ENCODING_REF: Encoding = Encoding::Pointer(&Self::ENCODING);
+    }
+
+    define_class!(
+        #[unsafe(super(NSObject))]
+        #[thread_kind = MainThreadOnly]
+        #[name = "LunaNativeDragSource"]
+        struct NativeDragSource;
+
+        impl NativeDragSource {
+            #[unsafe(method(draggingSession:sourceOperationMaskForDraggingContext:))]
+            fn source_operation_mask(&self, _session: &AnyObject, _context: isize) -> usize {
+                NS_DRAG_OPERATION_COPY | NS_DRAG_OPERATION_MOVE
+            }
+
+            #[unsafe(method(draggingSession:endedAtPoint:operation:))]
+            fn ended_at_point(&self, _session: &AnyObject, _point: NSPoint, operation: usize) {
+                if (operation & NS_DRAG_OPERATION_MOVE) != 0 {
+                    NATIVE_DRAG_MOVED.store(true, Ordering::Release);
+                    if let Some(ctx) = DRAG_REPAINT_CTX.get() {
+                        ctx.request_repaint();
+                    }
+                }
+            }
+        }
+    );
+
+    impl NativeDragSource {
+        fn new(mtm: MainThreadMarker) -> Retained<Self> {
+            unsafe { msg_send![Self::alloc(mtm), init] }
+        }
+    }
+
+    pub fn take_moved_flag() -> bool {
+        NATIVE_DRAG_MOVED.swap(false, Ordering::AcqRel)
+    }
+
+    pub fn start_file_drag(
+        ctx: &egui::Context,
+        raw_handle: RawWindowHandle,
+        paths: &[PathBuf],
+    ) -> NativeDragOutcome {
+        if paths.is_empty() {
+            return NativeDragOutcome::Failed("没有可拖出的文件".to_string());
+        }
+        let RawWindowHandle::AppKit(handle) = raw_handle else {
+            return NativeDragOutcome::Unsupported;
+        };
+        let Some(mtm) = MainThreadMarker::new() else {
+            return NativeDragOutcome::Failed("必须在主线程发起系统拖放".to_string());
+        };
+        let _ = DRAG_REPAINT_CTX.set(ctx.clone());
+
+        unsafe {
+            let ns_view: *mut AnyObject = handle.ns_view.as_ptr().cast();
+            if ns_view.is_null() {
+                return NativeDragOutcome::Failed("无法获取原生窗口视图".to_string());
+            }
+            let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+            let event: *mut AnyObject = msg_send![app, currentEvent];
+            if event.is_null() {
+                return NativeDragOutcome::Failed("无法获取当前鼠标拖拽事件".to_string());
+            }
+
+            let win_loc: NSPoint = msg_send![event, locationInWindow];
+            let null_view: *const AnyObject = std::ptr::null();
+            let view_loc: NSPoint = msg_send![ns_view, convertPoint: win_loc, fromView: null_view];
+
+            let ws: *mut AnyObject = msg_send![class!(NSWorkspace), sharedWorkspace];
+            let arr: *mut AnyObject = msg_send![class!(NSMutableArray), arrayWithCapacity: paths.len()];
+
+            for (idx, path) in paths.iter().enumerate() {
+                let ns_path = NSString::from_str(&path.to_string_lossy());
+                let url: *mut AnyObject = msg_send![class!(NSURL), fileURLWithPath: &*ns_path];
+                if url.is_null() {
+                    continue;
+                }
+                let item_alloc: *mut AnyObject = msg_send![class!(NSDraggingItem), alloc];
+                let item: *mut AnyObject = msg_send![item_alloc, initWithPasteboardWriter: url];
+                if item.is_null() {
+                    continue;
+                }
+                let icon: *mut AnyObject = msg_send![ws, iconForFile: &*ns_path];
+                let offset = (idx.min(4) as f64) * 5.0;
+                let drag_rect = NSRect {
+                    origin: NSPoint {
+                        x: view_loc.x - 16.0 + offset,
+                        y: view_loc.y - 16.0 - offset,
+                    },
+                    size: NSSize {
+                        width: 32.0,
+                        height: 32.0,
+                    },
+                };
+                let _: () = msg_send![item, setDraggingFrame: drag_rect, contents: icon];
+                let _: () = msg_send![arr, addObject: item];
+            }
+
+            let count: usize = msg_send![arr, count];
+            if count == 0 {
+                return NativeDragOutcome::Failed("未能构建拖放文件项".to_string());
+            }
+
+            // Retain drag source across the AppKit session lifetime.
+            let source = NativeDragSource::new(mtm);
+            let source_ptr: *const AnyObject = Retained::as_ptr(&source).cast();
+            let session: *mut AnyObject = msg_send![
+                ns_view,
+                beginDraggingSessionWithItems: arr,
+                event: event,
+                source: source_ptr
+            ];
+            if session.is_null() {
+                return NativeDragOutcome::Failed("系统拖放会话启动失败".to_string());
+            }
+            // Keep source object alive for the active macOS dragging session.
+            let _ = Retained::into_raw(source);
+            NativeDragOutcome::Started
+        }
+    }
+}
+
+/// Starts a native OS file drag-out session so files can be dragged out of the app window.
+pub fn start_native_file_drag(
+    ctx: &egui::Context,
+    raw_handle: raw_window_handle::RawWindowHandle,
+    paths: &[PathBuf],
+) -> NativeDragOutcome {
+    #[cfg(target_os = "macos")]
+    {
+        native_drag::start_file_drag(ctx, raw_handle, paths)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (ctx, raw_handle, paths);
+        NativeDragOutcome::Unsupported
+    }
+}
+
+/// Returns `true` once if the last completed native OS drag-out session performed a Move.
+pub fn take_native_drag_moved_flag() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        native_drag::take_moved_flag()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        false
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        cidr_prefix_to_mask, disk_available_bytes, hex_mask_to_dotted, parse_linux_ip_addr,
+        cidr_prefix_to_mask, disk_space_info, hex_mask_to_dotted, parse_linux_ip_addr,
         parse_linux_ip_route, parse_macos_ifconfig_inet, parse_macos_route, parse_scutil_dns,
-        parse_windows_ipconfig,
+        parse_windows_ipconfig, DiskSpaceInfo,
     };
 
     #[test]
-    fn disk_available_bytes_returns_value_for_temp_dir() {
+    fn disk_space_info_returns_consistent_totals_and_ratio_for_temp_dir() {
         let dir = std::env::temp_dir();
-        let free = disk_available_bytes(&dir);
-        assert!(free.is_some());
+        let info = disk_space_info(&dir).expect("temp dir should reside on a valid volume");
+        assert!(info.total_bytes > 0);
+        assert_eq!(info.used_bytes + info.available_bytes, info.total_bytes);
+        let ratio = info.usage_ratio();
+        assert!((0.0..=1.0).contains(&ratio));
+
+        let zero = DiskSpaceInfo {
+            total_bytes: 0,
+            used_bytes: 0,
+            available_bytes: 0,
+        };
+        assert_eq!(zero.usage_ratio(), 0.0);
+
+        let over = DiskSpaceInfo {
+            total_bytes: 100,
+            used_bytes: 150,
+            available_bytes: 0,
+        };
+        assert_eq!(over.usage_ratio(), 1.0);
     }
 
     #[test]

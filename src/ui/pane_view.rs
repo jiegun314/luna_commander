@@ -1,5 +1,6 @@
 use crate::io::archive::is_supported_archive;
 use crate::io::dir::entry_extension;
+use crate::io::platform::DiskSpaceInfo;
 use crate::io::DirEntryInfo;
 use crate::state::actions::{can_execute_for_tab, AppAction};
 use crate::state::pane::{split_breadcrumb_segments, PaneState, SortColumn, TabLockMode};
@@ -13,7 +14,7 @@ use crate::ui::icons::{
     menu_icon_for_action, COMPACT_ICON_BUTTON_SIZE,
 };
 use crate::ui::theme::{
-    clamp_row_height, classify_row_state, palette_with_accent, RowVisualState,
+    clamp_row_height, classify_row_state, palette_with_accent, RowVisualState, ThemePalette,
     DEFAULT_TABLE_ROW_HEIGHT,
 };
 use egui::text::{CCursor, CCursorRange};
@@ -616,6 +617,19 @@ pub fn render_pane(
                 }
             });
 
+            // Thin horizontal disk occupancy bar directly below the path bar
+            render_disk_usage_bar(
+                ui,
+                tab.disk_space,
+                &DiskUsageBarStyle {
+                    id_salt: (side, tab.id),
+                    is_loading: tab.is_loading,
+                    is_active,
+                    theme_mode: cfg.theme_mode,
+                    pal: &pal,
+                },
+            );
+
             // Quick Filter bar (when open or non-empty)
             if tab.filter_open || !tab.filter_text.is_empty() {
                 ui.add_space(2.0);
@@ -674,17 +688,21 @@ pub fn render_pane(
                 });
             }
 
-            ui.add_space(4.0);
+            ui.add_space(2.0);
 
-            // Reserve space for the bottom status footer.
+            // Reserve exact space for the separator and bottom status footer so the pane
+            // frame never overflows downward over the central status bar.
             let footer_height = 22.0;
-            let table_height = (ui.available_height() - footer_height - 4.0).max(60.0);
+            let spacing_y = ui.spacing().item_spacing.y;
+            let footer_total_height = 1.0 + spacing_y + footer_height + spacing_y;
+            let table_height = (ui.available_height() - footer_total_height).max(40.0);
 
             ui.allocate_ui_with_layout(
                 Vec2::new(ui.available_width(), table_height),
                 egui::Layout::top_down(Align::Min),
                 |ui| {
                     ui.set_min_size(Vec2::new(ui.available_width(), table_height));
+                    ui.set_max_height(table_height);
                     if !is_active {
                         ui.visuals_mut().selection.bg_fill = pal.inactive_selection_fill;
                         ui.visuals_mut().selection.stroke = Stroke::NONE;
@@ -1226,12 +1244,20 @@ pub fn render_pane(
                 },
             );
 
-            ui.separator();
+            let (footer_sep_rect, _) =
+                ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), egui::Sense::hover());
+            if ui.is_rect_visible(footer_sep_rect) {
+                ui.painter().hline(
+                    footer_sep_rect.x_range(),
+                    footer_sep_rect.center().y,
+                    egui::Stroke::new(1.0, pal.toolbar_divider),
+                );
+            }
 
             // Status footer
             let (visible_count, visible_bytes) = tab.visible_stats();
             let (selected_count, selected_bytes) = tab.selection_stats();
-            ui.horizontal(|ui| {
+            crate::ui::centered_row(ui, footer_height, |ui| {
                 let status_text = if let Some(err) = &tab.error {
                     RichText::new(err).color(pal.error_color)
                 } else if tab.is_loading {
@@ -1248,8 +1274,8 @@ pub fn render_pane(
                         RichText::new(base)
                     }
                 };
-                if let Some(free_bytes) = tab.disk_free_bytes {
-                    let right_text = format!("磁盘可用: {}", format_bytes(free_bytes));
+                if let Some(space) = tab.disk_space {
+                    let right_text = format!("磁盘可用: {}", format_bytes(space.available_bytes));
                     ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                         ui.label(
                             RichText::new(right_text)
@@ -1427,6 +1453,7 @@ pub(crate) fn format_bytes(bytes: u64) -> String {
     const KB: f64 = 1024.0;
     const MB: f64 = KB * 1024.0;
     const GB: f64 = MB * 1024.0;
+    const TB: f64 = GB * 1024.0;
 
     let b = bytes as f64;
     if bytes < 1024 {
@@ -1435,8 +1462,105 @@ pub(crate) fn format_bytes(bytes: u64) -> String {
         format!("{:.1} KB", b / KB)
     } else if b < GB {
         format!("{:.1} MB", b / MB)
-    } else {
+    } else if b < TB {
         format!("{:.2} GB", b / GB)
+    } else {
+        format!("{:.2} TB", b / TB)
+    }
+}
+
+/// Formats the three-line tooltip summary for a `DiskSpaceInfo` snapshot.
+pub(crate) fn format_disk_space_rows(space: DiskSpaceInfo) -> [(&'static str, String); 3] {
+    let pct = space.usage_ratio() * 100.0;
+    [
+        ("总容量", format_bytes(space.total_bytes)),
+        (
+            "已用容量",
+            format!("{} ({pct:.1}%)", format_bytes(space.used_bytes)),
+        ),
+        ("剩余容量", format_bytes(space.available_bytes)),
+    ]
+}
+
+struct DiskUsageBarStyle<'a> {
+    id_salt: (PaneSide, u64),
+    is_loading: bool,
+    is_active: bool,
+    theme_mode: ThemeMode,
+    pal: &'a ThemePalette,
+}
+
+/// Renders a sleek horizontal disk occupancy progress bar (no inline numbers) below the path bar,
+/// revealing total, used, and remaining disk capacity on mouse hover.
+fn render_disk_usage_bar(
+    ui: &mut egui::Ui,
+    disk_space: Option<DiskSpaceInfo>,
+    style: &DiskUsageBarStyle<'_>,
+) {
+    if disk_space.is_none() && !style.is_loading {
+        return;
+    }
+
+    let width = ui.available_width().max(24.0);
+    let (hit_rect, resp) = ui.allocate_exact_size(egui::vec2(width, 10.0), Sense::hover());
+    let hovered = resp.hovered() && disk_space.is_some();
+
+    if ui.is_rect_visible(hit_rect) {
+        let bar_h = if hovered { 4.5 } else { 3.5 };
+        let track_rect =
+            egui::Rect::from_center_size(hit_rect.center(), egui::vec2(hit_rect.width(), bar_h));
+        let radius = egui::CornerRadius::same(2);
+        let track_fill = match style.theme_mode {
+            ThemeMode::Dark => egui::Color32::from_white_alpha(if hovered { 32 } else { 18 }),
+            ThemeMode::Light => egui::Color32::from_black_alpha(if hovered { 26 } else { 15 }),
+        };
+        ui.painter().rect_filled(track_rect, radius, track_fill);
+
+        if let Some(space) = disk_space {
+            let ratio = space.usage_ratio();
+            if ratio > 0.0 && track_rect.width() > 0.0 {
+                let fill_color = if ratio >= 0.90 {
+                    style.pal.error_color
+                } else if ratio >= 0.80 {
+                    style.pal.folder_accent
+                } else if hovered || style.is_active {
+                    style.pal.active_border
+                } else {
+                    style.pal.accent_primary.gamma_multiply(0.72)
+                };
+                let fill_w = (track_rect.width() * ratio)
+                    .max(bar_h.min(track_rect.width()))
+                    .min(track_rect.width());
+                let fill_rect =
+                    egui::Rect::from_min_size(track_rect.min, egui::vec2(fill_w, bar_h));
+                ui.painter().rect_filled(fill_rect, radius, fill_color);
+            }
+        }
+    }
+
+    if hovered && let Some(space) = disk_space {
+        let pal = style.pal;
+        let id_salt = style.id_salt;
+        egui::Tooltip::always_open(
+            ui.ctx().clone(),
+            resp.layer_id,
+            resp.id,
+            egui::PopupAnchor::Pointer,
+        )
+        .gap(10.0)
+        .show(|ui| {
+            let rows = format_disk_space_rows(space);
+            egui::Grid::new(("disk_usage_tooltip", id_salt.0, id_salt.1))
+                .num_columns(2)
+                .spacing([12.0, 4.0])
+                .show(ui, |ui| {
+                    for (label, value) in rows {
+                        ui.label(RichText::new(label).color(pal.text_secondary));
+                        ui.label(RichText::new(value).strong().color(pal.text_primary));
+                        ui.end_row();
+                    }
+                });
+        });
     }
 }
 
@@ -1657,5 +1781,219 @@ pub fn render_drag_overlay(
             hint_galley,
             pal.accent_on_primary,
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::fonts::build_font_definitions;
+
+    #[test]
+    fn format_bytes_and_disk_space_tooltip_rows_format_gb_tb_and_percentage() {
+        assert_eq!(format_bytes(512), "512 B");
+        assert_eq!(format_bytes(2048), "2.0 KB");
+        assert_eq!(format_bytes(5 * 1024 * 1024), "5.0 MB");
+        assert_eq!(format_bytes(10 * 1024 * 1024 * 1024), "10.00 GB");
+        assert_eq!(format_bytes(2 * 1024_u64.pow(4)), "2.00 TB");
+
+        let space = DiskSpaceInfo {
+            total_bytes: 1000 * 1024_u64.pow(3),
+            used_bytes: 625 * 1024_u64.pow(3),
+            available_bytes: 375 * 1024_u64.pow(3),
+        };
+        let rows = format_disk_space_rows(space);
+        assert_eq!(rows[0], ("总容量", "1000.00 GB".to_string()));
+        assert_eq!(rows[1], ("已用容量", "625.00 GB (62.5%)".to_string()));
+        assert_eq!(rows[2], ("剩余容量", "375.00 GB".to_string()));
+    }
+
+    fn shape_contains_text(shape: &egui::epaint::Shape) -> bool {
+        match shape {
+            egui::epaint::Shape::Text(_) => true,
+            egui::epaint::Shape::Vec(items) => items.iter().any(shape_contains_text),
+            _ => false,
+        }
+    }
+
+    #[test]
+    fn disk_usage_bar_renders_without_inline_text_and_keeps_stable_height_on_hover() {
+        let ctx = egui::Context::default();
+        ctx.set_fonts(build_font_definitions(&[]));
+        let pal = palette_with_accent(ThemeMode::Dark, AccentColor::LunaPurple);
+        let style = DiskUsageBarStyle {
+            id_salt: (PaneSide::Left, 1),
+            is_loading: false,
+            is_active: true,
+            theme_mode: ThemeMode::Dark,
+            pal: &pal,
+        };
+        let space = DiskSpaceInfo {
+            total_bytes: 500 * 1024_u64.pow(3),
+            used_bytes: 250 * 1024_u64.pow(3),
+            available_bytes: 250 * 1024_u64.pow(3),
+        };
+
+        let mut bar_center = egui::Pos2::ZERO;
+        let mut after_y_idle = 0.0_f32;
+        let mut idle_out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(600.0, 200.0),
+                )),
+                time: Some(0.0),
+                ..Default::default()
+            },
+            |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    let top = ui.cursor().min;
+                    render_disk_usage_bar(ui, Some(space), &style);
+                    after_y_idle = ui.cursor().min.y;
+                    bar_center = egui::pos2(top.x + 100.0, top.y + 5.0);
+                });
+            },
+        );
+        idle_out.textures_delta.clear();
+        let idle_has_text = idle_out
+            .shapes
+            .iter()
+            .any(|cs| shape_contains_text(&cs.shape));
+        assert!(
+            !idle_has_text,
+            "disk usage bar must not display numbers/text inline by default"
+        );
+
+        let mut after_y_hover = 0.0_f32;
+        let mut hover_has_text = false;
+        for frame in 0..2 {
+            let mut hover_out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(600.0, 200.0),
+                    )),
+                    // Immediately after moving the pointer (well under default 0.5s tooltip_delay).
+                    time: Some(0.01 + frame as f64 * 0.016),
+                    events: vec![egui::Event::PointerMoved(bar_center)],
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        render_disk_usage_bar(ui, Some(space), &style);
+                        after_y_hover = ui.cursor().min.y;
+                    });
+                },
+            );
+            hover_out.textures_delta.clear();
+            if hover_out
+                .shapes
+                .iter()
+                .any(|cs| shape_contains_text(&cs.shape))
+            {
+                hover_has_text = true;
+            }
+        }
+        assert!(
+            (after_y_hover - after_y_idle).abs() < 0.01,
+            "disk usage bar height must not jitter on hover: idle={after_y_idle}, hover={after_y_hover}"
+        );
+        assert!(
+            hover_has_text,
+            "hovering disk usage bar must immediately render tooltip capacity details"
+        );
+    }
+
+    #[test]
+    fn pane_frame_never_overflows_into_bottom_status_bar() {
+        let ctx = egui::Context::default();
+        ctx.set_fonts(build_font_definitions(&[]));
+
+        let mut pane = PaneState::new(1, PathBuf::from("/tmp"));
+        pane.active_tab_mut().disk_space = Some(DiskSpaceInfo {
+            total_bytes: 500 * 1024_u64.pow(3),
+            used_bytes: 250 * 1024_u64.pow(3),
+            available_bytes: 250 * 1024_u64.pow(3),
+        });
+        pane.active_tab_mut().is_loading = false;
+        let mut inline_rename = None;
+        let col_widths = ColumnWidths::default();
+        let cfg = PaneRenderConfig {
+            is_active: true,
+            opp_in_archive: false,
+            modal_open: false,
+            column_widths: &col_widths,
+            column_reset_epoch: 0,
+            theme_mode: ThemeMode::Dark,
+            accent_color: AccentColor::LunaPurple,
+            file_list_font_size: 13.0,
+            drag_drop: None,
+        };
+
+        for screen_size in [egui::vec2(1280.0, 800.0), egui::vec2(1024.0, 520.0)] {
+            let mut pane_bottom = 0.0_f32;
+            for frame_idx in 0..2 {
+                let mut out = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            screen_size,
+                        )),
+                        time: Some(frame_idx as f64 * 0.016),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        egui::CentralPanel::default().show(ui, |ui| {
+                            egui::Panel::bottom("luna_central_status_bar")
+                                .show_separator_line(false)
+                                .frame(egui::Frame::new().inner_margin(egui::Margin {
+                                    left: 0,
+                                    right: 0,
+                                    top: 6,
+                                    bottom: 0,
+                                }))
+                                .show(ui, |ui| {
+                                    ui.horizontal(|ui| {
+                                        ui.spacing_mut().interact_size.y = 20.0;
+                                        ui.label("已添加 1 个应用到应用直达");
+                                        let _ = ui.small_button("Dismiss");
+                                    });
+                                });
+
+                            let avail = ui.available_height();
+                            let resp = ui.allocate_ui_with_layout(
+                                egui::vec2(ui.available_width(), avail),
+                                egui::Layout::top_down(Align::Min),
+                                |ui| {
+                                    let _ = render_pane(
+                                        ui,
+                                        PaneSide::Left,
+                                        &mut pane,
+                                        &mut inline_rename,
+                                        &cfg,
+                                    );
+                                },
+                            );
+                            pane_bottom = resp.response.rect.max.y;
+                        });
+                    },
+                );
+                out.textures_delta.clear();
+
+                let status_bar_rect = egui::containers::panel::PanelState::load(
+                    &ctx,
+                    egui::Id::new("luna_central_status_bar"),
+                )
+                .expect("status bar PanelState")
+                .outer_rect;
+                if frame_idx >= 1 {
+                    assert!(
+                        pane_bottom <= status_bar_rect.min.y + 0.5,
+                        "screen {screen_size:?}: pane bottom ({pane_bottom}) overflowed into status bar top ({})",
+                        status_bar_rect.min.y
+                    );
+                }
+            }
+        }
     }
 }

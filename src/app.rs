@@ -7,6 +7,7 @@ use crate::io::rename::{build_rename_plan, RenameOptions, RenameTarget};
 use crate::io::search::compute_jump_target;
 use crate::io::updater::CURRENT_VERSION;
 use crate::io::worker::IoWorker;
+use crate::io::platform::NativeDragOutcome;
 use crate::io::{platform, IoCommand, IoEvent, TransferMode};
 use crate::state::actions::{can_execute_action, AppAction};
 use crate::state::pane::{TabLockMode, TabState};
@@ -17,8 +18,8 @@ use crate::state::persist::{
 };
 use crate::state::tasks::TaskKind;
 use crate::state::{
-    is_app_launch_candidate, ActiveModal, AppState, DragDropState, InlineRenameState, PaneSide,
-    PendingInlineRename, UpdateStatus,
+    collect_dropped_paths, is_app_launch_candidate, is_pointer_leaving_window, ActiveModal,
+    AppState, DragDropState, InlineRenameState, PaneSide, PendingInlineRename, UpdateStatus,
 };
 use crate::ui::dialogs::{render_modal, DialogAction};
 use crate::ui::function_bar::render_function_key_bar;
@@ -121,11 +122,11 @@ impl FileManagerApp {
                     tab_id,
                     path,
                     result,
-                    disk_free_bytes,
+                    disk_space,
                 } => {
                     if let Some(tab) = self.state.pane_mut(pane).tab_by_id_mut(tab_id) {
                         tab.apply_loaded_entries(path, result);
-                        tab.disk_free_bytes = disk_free_bytes;
+                        tab.disk_space = disk_space;
                     }
                 }
                 IoEvent::PathResolved {
@@ -424,9 +425,11 @@ impl FileManagerApp {
                     archive_path,
                     inner_dir,
                     result,
+                    disk_space,
                 } => {
                     if let Some(tab) = self.state.pane_mut(pane).tab_by_id_mut(tab_id) {
                         tab.apply_archive_entries(archive_path, inner_dir, result);
+                        tab.disk_space = disk_space;
                     }
                 }
                 IoEvent::ExtractFinished {
@@ -1656,7 +1659,22 @@ impl eframe::App for FileManagerApp {
         }
     }
 
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        if platform::take_native_drag_moved_flag() {
+            for side in [PaneSide::Left, PaneSide::Right] {
+                let tab = self.state.pane_mut(side).active_tab_mut();
+                if tab.archive_location.is_none() {
+                    tab.is_loading = true;
+                    let tab_id = tab.id;
+                    let path = tab.current_path.clone();
+                    self.worker.send(IoCommand::ReadDir {
+                        pane: side,
+                        tab_id,
+                        path,
+                    });
+                }
+            }
+        }
         let modal_open = self.state.modal.is_some()
             || (self.state.preview.is_open && self.state.preview.image_lightbox);
         let text_input_focused = ui.ctx().egui_wants_keyboard_input();
@@ -1810,12 +1828,119 @@ impl eframe::App for FileManagerApp {
             let mut pending_actions = Vec::new();
             let active_side = self.state.active_side;
 
-            let task_bar_height = if !self.state.tasks.is_empty() { 26.0 } else { 0.0 };
-            let has_bottom_bar = self.state.status_message.is_some()
-                || matches!(self.state.update_status, UpdateStatus::ReadyToInstall(_));
-            let status_bar_height = if has_bottom_bar { 24.0 } else { 0.0 };
-            let available_height = ui.available_height() - task_bar_height - status_bar_height;
+            // Reserve bottom status bar & task bar before laying out the dual panes so
+            // they are never pushed underneath `function_key_bar`.
+            let mut restart_prepared = None;
+            let central_bg = ui.visuals().panel_fill;
+            egui::Panel::bottom("luna_central_status_bar")
+                .show_separator_line(false)
+                .frame(
+                    egui::Frame::new()
+                        .fill(central_bg)
+                        .inner_margin(egui::Margin {
+                            left: 0,
+                            right: 0,
+                            top: 6,
+                            bottom: 0,
+                        }),
+                )
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().interact_size.y = 20.0;
+                        if let Some(msg) = self.state.status_message.clone() {
+                            ui.colored_label(egui::Color32::from_rgb(220, 100, 100), msg);
+                            if ui.small_button("Dismiss").clicked() {
+                                self.state.status_message = None;
+                            }
+                        }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let mut open = self.state.preview.is_open;
+                            if ui
+                                .toggle_value(&mut open, "Preview (F3)")
+                                .on_hover_text("Toggle Quick View / Preview panel (F3 / Ctrl+Q)")
+                                .changed()
+                            {
+                                self.state.preview.set_open(open);
+                            }
+                            if let UpdateStatus::ReadyToInstall(ref prepared) =
+                                self.state.update_status
+                            {
+                                ui.add_space(10.0);
+                                if ui
+                                    .small_button("立即重启更新")
+                                    .on_hover_text(format!(
+                                        "新版本 v{} 已静默下载就绪，点击重启并应用更新",
+                                        prepared.version
+                                    ))
+                                    .clicked()
+                                {
+                                    restart_prepared = Some(prepared.clone());
+                                }
+                                ui.colored_label(
+                                    egui::Color32::from_rgb(46, 160, 67),
+                                    format!("新版本 v{} 已就绪", prepared.version),
+                                );
+                            }
+                        });
+                    });
+                });
 
+            if !self.state.tasks.is_empty() {
+                egui::Panel::bottom("luna_central_task_bar")
+                    .show_separator_line(false)
+                    .frame(
+                        egui::Frame::new()
+                            .fill(central_bg)
+                            .inner_margin(egui::Margin {
+                                left: 0,
+                                right: 0,
+                                top: 4,
+                                bottom: 0,
+                            }),
+                    )
+                    .show(ui, |ui| {
+                        for task in self.state.tasks.iter() {
+                            ui.horizontal(|ui| {
+                                let progress = if task.bytes_total > 0 {
+                                    (task.bytes_done as f32) / (task.bytes_total as f32)
+                                } else if task.total > 0 {
+                                    (task.completed as f32) / (task.total as f32)
+                                } else {
+                                    0.0
+                                };
+                                let item_label = task.current_item.as_deref().unwrap_or("");
+                                let bytes_text = if task.bytes_total > 0 {
+                                    format!(
+                                        " [{}/{}]",
+                                        format_bytes(task.bytes_done),
+                                        format_bytes(task.bytes_total)
+                                    )
+                                } else {
+                                    String::new()
+                                };
+                                ui.label(format!(
+                                    "{} ({}/{}){} {}",
+                                    task.label, task.completed, task.total, bytes_text, item_label
+                                ));
+                                ui.add(
+                                    egui::ProgressBar::new(progress)
+                                        .desired_width(160.0)
+                                        .show_percentage(),
+                                );
+                                if task.is_cancelling() {
+                                    ui.label("Cancelling...");
+                                } else if ui.small_button("Cancel").clicked() {
+                                    task.cancel();
+                                }
+                            });
+                        }
+                    });
+            }
+
+            let available_height = ui.available_height();
+
+            let mut left_pane_rect = egui::Rect::NOTHING;
+            let mut right_pane_rect = egui::Rect::NOTHING;
             ui.allocate_ui_with_layout(
                 egui::Vec2::new(ui.available_width(), available_height.max(100.0)),
                 egui::Layout::left_to_right(egui::Align::Min),
@@ -1862,7 +1987,7 @@ impl eframe::App for FileManagerApp {
                         }
                     }
 
-                    ui.allocate_ui_with_layout(
+                    let left_resp = ui.allocate_ui_with_layout(
                         egui::Vec2::new(pane_width, pane_height),
                         egui::Layout::top_down(egui::Align::Min),
                         |ui| {
@@ -1885,10 +2010,11 @@ impl eframe::App for FileManagerApp {
                             ));
                         },
                     );
+                    left_pane_rect = left_resp.response.rect;
 
                     ui.add_space(6.0);
 
-                    ui.allocate_ui_with_layout(
+                    let right_resp = ui.allocate_ui_with_layout(
                         egui::Vec2::new(pane_width, pane_height),
                         egui::Layout::top_down(egui::Align::Min),
                         |ui| {
@@ -1911,83 +2037,10 @@ impl eframe::App for FileManagerApp {
                             ));
                         },
                     );
+                    right_pane_rect = right_resp.response.rect;
                 },
             );
 
-            if !self.state.tasks.is_empty() {
-                for task in self.state.tasks.iter() {
-                    ui.horizontal(|ui| {
-                        let progress = if task.bytes_total > 0 {
-                            (task.bytes_done as f32) / (task.bytes_total as f32)
-                        } else if task.total > 0 {
-                            (task.completed as f32) / (task.total as f32)
-                        } else {
-                            0.0
-                        };
-                        let item_label = task.current_item.as_deref().unwrap_or("");
-                        let bytes_text = if task.bytes_total > 0 {
-                            format!(
-                                " [{}/{}]",
-                                format_bytes(task.bytes_done),
-                                format_bytes(task.bytes_total)
-                            )
-                        } else {
-                            String::new()
-                        };
-                        ui.label(format!(
-                            "{} ({}/{}){} {}",
-                            task.label, task.completed, task.total, bytes_text, item_label
-                        ));
-                        ui.add(
-                            egui::ProgressBar::new(progress)
-                                .desired_width(160.0)
-                                .show_percentage(),
-                        );
-                        if task.is_cancelling() {
-                            ui.label("Cancelling...");
-                        } else if ui.small_button("Cancel").clicked() {
-                            task.cancel();
-                        }
-                    });
-                }
-            }
-
-            let mut restart_prepared = None;
-            ui.horizontal(|ui| {
-                if let Some(msg) = self.state.status_message.clone() {
-                    ui.colored_label(egui::Color32::from_rgb(220, 100, 100), msg);
-                    if ui.small_button("Dismiss").clicked() {
-                        self.state.status_message = None;
-                    }
-                }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let mut open = self.state.preview.is_open;
-                    if ui
-                        .toggle_value(&mut open, "Preview (F3)")
-                        .on_hover_text("Toggle Quick View / Preview panel (F3 / Ctrl+Q)")
-                        .changed()
-                    {
-                        self.state.preview.set_open(open);
-                    }
-                    if let UpdateStatus::ReadyToInstall(ref prepared) = self.state.update_status {
-                        ui.add_space(10.0);
-                        if ui
-                            .small_button("立即重启更新")
-                            .on_hover_text(format!(
-                                "新版本 v{} 已静默下载就绪，点击重启并应用更新",
-                                prepared.version
-                            ))
-                            .clicked()
-                        {
-                            restart_prepared = Some(prepared.clone());
-                        }
-                        ui.colored_label(
-                            egui::Color32::from_rgb(46, 160, 67),
-                            format!("新版本 v{} 已就绪", prepared.version),
-                        );
-                    }
-                });
-            });
             if let Some(prepared) = restart_prepared {
                 self.restart_and_install_update(prepared, &ctx);
             }
@@ -1996,7 +2049,108 @@ impl eframe::App for FileManagerApp {
                 self.handle_pane_action(action, &ctx);
             }
 
-            let pointer_down = ctx.input(|i| i.pointer.primary_down());
+            let (hovered_ext_count, dropped_files, hover_pos, latest_pos, viewport_rect, pointer_down) =
+                ctx.input(|i| {
+                    (
+                        i.raw.hovered_files.len(),
+                        i.raw.dropped_files.clone(),
+                        i.pointer.hover_pos(),
+                        i.pointer.latest_pos(),
+                        i.viewport_rect(),
+                        i.pointer.primary_down(),
+                    )
+                });
+            let ext_pointer = hover_pos.or(latest_pos);
+            let ext_target_pane = ext_pointer.and_then(|pos| {
+                if left_pane_rect.contains(pos) {
+                    Some((PaneSide::Left, left_pane_rect))
+                } else if right_pane_rect.contains(pos) {
+                    Some((PaneSide::Right, right_pane_rect))
+                } else {
+                    None
+                }
+            });
+
+            if !modal_open
+                && hovered_ext_count > 0
+                && let Some((side, target_rect)) = ext_target_pane
+                && self.state.pane(side).active_tab().archive_location.is_none()
+            {
+                let pal = crate::ui::theme::palette_with_accent(
+                    self.state.preferences.theme_mode,
+                    self.state.preferences.accent_color,
+                );
+                let painter = ctx.layer_painter(egui::LayerId::new(
+                    egui::Order::Foreground,
+                    egui::Id::new("luna_external_drop_highlight"),
+                ));
+                painter.rect_filled(
+                    target_rect,
+                    egui::CornerRadius::same(6),
+                    pal.accent_primary.gamma_multiply(0.08),
+                );
+                painter.rect_stroke(
+                    target_rect,
+                    egui::CornerRadius::same(6),
+                    egui::Stroke::new(2.0, pal.accent_primary),
+                    egui::StrokeKind::Inside,
+                );
+                let hint = format!("释放 {hovered_ext_count} 个项目以复制或移动到当前目录");
+                let hint_galley = painter.layout_no_wrap(
+                    hint,
+                    egui::FontId::proportional(12.0),
+                    pal.accent_on_primary,
+                );
+                let badge_size = hint_galley.size() + egui::vec2(20.0, 10.0);
+                let badge_rect = egui::Rect::from_center_size(
+                    egui::pos2(target_rect.center().x, target_rect.bottom() - 26.0),
+                    badge_size,
+                );
+                painter.rect_filled(
+                    badge_rect,
+                    egui::CornerRadius::same(12),
+                    pal.accent_primary,
+                );
+                painter.galley(
+                    badge_rect.center() - hint_galley.size() * 0.5,
+                    hint_galley,
+                    pal.accent_on_primary,
+                );
+            }
+
+            if !modal_open && !dropped_files.is_empty() {
+                let sources = collect_dropped_paths(&dropped_files);
+                if !sources.is_empty() {
+                    let target_side = ext_target_pane
+                        .map(|(side, _)| side)
+                        .unwrap_or(self.state.active_side);
+                    let tab = self.state.pane(target_side).active_tab();
+                    if tab.archive_location.is_some() {
+                        self.state.status_message =
+                            Some("无法向压缩包内直接拖入外部文件".to_string());
+                    } else {
+                        let target_dir = tab.current_path.clone();
+                        let target_tab_id = tab.id;
+                        if let Err(msg) = validate_transfer_paths(&sources, &target_dir, false) {
+                            self.state.status_message = Some(msg);
+                        } else {
+                            let source_dir = sources[0]
+                                .parent()
+                                .map(std::path::Path::to_path_buf)
+                                .unwrap_or_else(|| target_dir.clone());
+                            self.state.active_side = target_side;
+                            self.state.modal = Some(ActiveModal::ConfirmDropTransfer {
+                                source_pane: target_side,
+                                source_tab_id: target_tab_id,
+                                source_dir,
+                                target_dir,
+                                sources,
+                            });
+                        }
+                    }
+                }
+            }
+
             if !pointer_down {
                 if let Some(drag) = self.state.drag_drop.take()
                     && drag.active
@@ -2046,12 +2200,67 @@ impl eframe::App for FileManagerApp {
             } else if let Some(drag) = &self.state.drag_drop
                 && drag.active
             {
-                render_drag_overlay(
-                    &ctx,
-                    drag,
-                    self.state.preferences.theme_mode,
-                    self.state.preferences.accent_color,
+                let leaving = is_pointer_leaving_window(
+                    [
+                        viewport_rect.min.x,
+                        viewport_rect.min.y,
+                        viewport_rect.max.x,
+                        viewport_rect.max.y,
+                    ],
+                    hover_pos.map(|p| [p.x, p.y]),
+                    latest_pos.map(|p| [p.x, p.y]),
                 );
+                let can_drag_out = self
+                    .state
+                    .pane(drag.source_pane)
+                    .active_tab()
+                    .archive_location
+                    .is_none();
+                if leaving && can_drag_out {
+                    let paths: Vec<PathBuf> = drag.items.iter().map(|i| i.path.clone()).collect();
+                    use raw_window_handle::HasWindowHandle as _;
+                    if let Ok(handle) = frame.window_handle() {
+                        match platform::start_native_file_drag(&ctx, handle.as_raw(), &paths) {
+                            NativeDragOutcome::Started => {
+                                self.state.drag_drop = None;
+                            }
+                            NativeDragOutcome::Unsupported => {
+                                self.state.status_message =
+                                    Some("当前平台暂不支持将文件拖出到系统窗口外".to_string());
+                                render_drag_overlay(
+                                    &ctx,
+                                    drag,
+                                    self.state.preferences.theme_mode,
+                                    self.state.preferences.accent_color,
+                                );
+                            }
+                            NativeDragOutcome::Failed(err) => {
+                                self.state.status_message =
+                                    Some(format!("启动系统拖出失败: {err}"));
+                                render_drag_overlay(
+                                    &ctx,
+                                    drag,
+                                    self.state.preferences.theme_mode,
+                                    self.state.preferences.accent_color,
+                                );
+                            }
+                        }
+                    } else {
+                        render_drag_overlay(
+                            &ctx,
+                            drag,
+                            self.state.preferences.theme_mode,
+                            self.state.preferences.accent_color,
+                        );
+                    }
+                } else {
+                    render_drag_overlay(
+                        &ctx,
+                        drag,
+                        self.state.preferences.theme_mode,
+                        self.state.preferences.accent_color,
+                    );
+                }
             }
         });
 

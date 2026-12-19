@@ -118,6 +118,17 @@ Prebuilt **macOS (`.app`)** and **Windows (`x86_64`)** archives are built automa
 
 ## Changelog
 
+### v0.1.13
+- **Added**:
+  - Cross-platform `DiskSpaceInfo` (`total_bytes`, `used_bytes`, `available_bytes`, `usage_ratio()`) queried asynchronously on the background I/O worker (`statvfs` on Unix/macOS, `GetDiskFreeSpaceExW` on Windows) for both directory reads and archive browsing.
+  - Sleek horizontal disk occupancy progress bar directly beneath each pane's path bar: no inline numbers by default, theme accent coloring with amber/red high-usage thresholds (`80%` / `90%`), and instant pointer-anchored hover tooltip showing **总容量**, **已用容量（含百分比）**, and **剩余容量** (with `TB` unit formatting support).
+  - External OS file **Drag-In** (`hovered_files` / `dropped_files` via `egui 0.36` `DroppedFileHandle`) into either file pane with live border/badge highlight and the existing `ConfirmDropTransfer` modal (**复制** default, **移动**, **取消**).
+  - Native **macOS Drag-Out** (`NSDraggingSession` via `objc2` + `raw-window-handle`) when dragging selected files/folders past the window edge to Finder, Desktop, or other apps, with native file icons, `Copy | Move` operation support, and automatic source pane refresh on Move.
+  - Warning-red danger styling for the bottom `F8 删除` button in both Dark and Light themes to prevent accidental deletion.
+- **Fixed**:
+  - Fixed bottom status/toast bar (`status_message`, `Dismiss`, `新版本已就绪`, `Preview (F3)`) being clipped by both the bottom `function_key_bar` and overflowing dual-pane borders by moving status/task bars into nested `egui::Panel::bottom` panels inside `CentralPanel` and reserving exact footer/separator height in `render_pane`.
+  - Fixed file window vertical jitter when hovering/leaving the `F8 删除` button by locking `function_key_bar` row height (`26px`), disabling widget expansion across all states, and using uniform `1.0px` strokes.
+
 ### v0.1.12
 - **Added**:
   - Unified **Stage-and-Apply** online & silent update pipeline (`src/io/updater.rs`): manual update checks (`About` / `Check for Updates`) and startup silent checks now share the same background download, Zip-Slip validation, native macOS `ditto -x -k` extraction, quarantine clearance (`xattr -cr`), `codesign` verification/ad-hoc fallback, and staged payload preparation.
