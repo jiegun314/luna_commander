@@ -10,6 +10,8 @@ use crate::io::rename::{RenameOptions, RenamePlan, RenameTarget};
 use crate::io::updater::{
     detect_install_target_status, InstallTarget, PreparedUpdate, ReleaseInfo,
 };
+use crate::io::archive::ArchiveFormat;
+use crate::io::ops::EntryProperties;
 use crate::io::FileConflict;
 use pane::PaneState;
 use persist::{
@@ -164,6 +166,20 @@ pub enum ActiveModal {
         error: Option<String>,
         just_opened: bool,
     },
+    NewFile {
+        pane: PaneSide,
+        tab_id: u64,
+        parent_dir: PathBuf,
+        input: String,
+        error: Option<String>,
+        just_opened: bool,
+    },
+    ConfirmPermanentDelete {
+        pane: PaneSide,
+        tab_id: u64,
+        source_dir: PathBuf,
+        paths: Vec<PathBuf>,
+    },
     Rename {
         pane: PaneSide,
         tab_id: u64,
@@ -217,6 +233,28 @@ pub enum ActiveModal {
     PreviewSettings {
         draft: PreviewSettings,
         ffmpeg_status: String,
+    },
+    Hotlist {
+        current_dir: PathBuf,
+        entries: Vec<(String, PathBuf)>,
+        favorites: Vec<(String, PathBuf)>,
+        recent: Vec<PathBuf>,
+    },
+    Properties {
+        request_id: u64,
+        path: PathBuf,
+        properties: Option<Result<EntryProperties, String>>,
+        cancel_flag: Arc<AtomicBool>,
+    },
+    CreateArchive {
+        source_pane: PaneSide,
+        source_tab_id: u64,
+        target_dir: PathBuf,
+        sources: Vec<PathBuf>,
+        archive_name: String,
+        format: ArchiveFormat,
+        error: Option<String>,
+        just_opened: bool,
     },
 }
 
@@ -343,7 +381,41 @@ pub struct AppState {
     pub inline_rename: Option<InlineRenameState>,
     pub pending_inline_rename: Option<PendingInlineRename>,
     pub network_info: Option<NetworkInfo>,
+    pub file_clipboard: Option<FileClipboardState>,
     next_tab_id: u64,
+    next_properties_request_id: u64,
+}
+
+/// Internal clipboard tracking Copy/Cut state for file operations (`Cmd/Ctrl+C/X/V`).
+#[derive(Debug, Clone)]
+pub struct FileClipboardState {
+    pub paths: Vec<PathBuf>,
+    pub is_cut: bool,
+    pub os_change_count: Option<isize>,
+}
+
+/// Pure resolver choosing what to paste given the internal clipboard state and live OS clipboard.
+/// Prevents stale internal Cut/Copy entries from firing after the user copied unrelated text externally.
+pub fn resolve_clipboard_paste(
+    internal: Option<&FileClipboardState>,
+    os_paths: Vec<PathBuf>,
+    current_change_count: Option<isize>,
+) -> (Vec<PathBuf>, bool) {
+    if let Some(clip) = internal {
+        let same_os_generation = match (clip.os_change_count, current_change_count) {
+            (Some(saved), Some(now)) => saved == now,
+            (None, None) => true,
+            _ => false,
+        };
+        if same_os_generation {
+            return (clip.paths.clone(), clip.is_cut);
+        }
+    }
+    if !os_paths.is_empty() {
+        (os_paths, false)
+    } else {
+        (Vec::new(), false)
+    }
 }
 
 impl AppState {
@@ -377,7 +449,9 @@ impl AppState {
             inline_rename: None,
             pending_inline_rename: None,
             network_info: None,
+            file_clipboard: None,
             next_tab_id: 3,
+            next_properties_request_id: 1,
         }
     }
 
@@ -442,7 +516,9 @@ impl AppState {
             inline_rename: None,
             pending_inline_rename: None,
             network_info: None,
+            file_clipboard: None,
             next_tab_id,
+            next_properties_request_id: 1,
         }
     }
 
@@ -461,6 +537,13 @@ impl AppState {
             self.column_widths = ColumnWidths::default();
             self.column_reset_epoch = self.column_reset_epoch.wrapping_add(1);
         }
+    }
+
+    /// Allocates a monotonically increasing request id for async Properties queries.
+    pub fn alloc_properties_request_id(&mut self) -> u64 {
+        let id = self.next_properties_request_id;
+        self.next_properties_request_id = self.next_properties_request_id.wrapping_add(1).max(1);
+        id
     }
 
     /// Returns a reference to the currently active pane.
@@ -664,5 +747,29 @@ mod tests {
             Some([640.0, 799.0])
         ));
         assert!(is_pointer_leaving_window(vp, None, Some([10.0, 400.0])));
+    }
+
+    #[test]
+    fn resolve_clipboard_paste_ignores_stale_internal_cut_after_external_change() {
+        let clip = FileClipboardState {
+            paths: vec![PathBuf::from("/tmp/old.txt")],
+            is_cut: true,
+            os_change_count: Some(10),
+        };
+        // Same changeCount -> internal cut is preserved.
+        assert_eq!(
+            resolve_clipboard_paste(Some(&clip), vec![PathBuf::from("/tmp/old.txt")], Some(10)),
+            (vec![PathBuf::from("/tmp/old.txt")], true)
+        );
+        // External text copy bumped changeCount (no file URLs) -> must NOT paste stale cut!
+        assert_eq!(
+            resolve_clipboard_paste(Some(&clip), vec![], Some(11)),
+            (vec![], false)
+        );
+        // External Finder copy bumped changeCount (new file URLs) -> pastes new files as Copy.
+        assert_eq!(
+            resolve_clipboard_paste(Some(&clip), vec![PathBuf::from("/tmp/new.txt")], Some(11)),
+            (vec![PathBuf::from("/tmp/new.txt")], false)
+        );
     }
 }

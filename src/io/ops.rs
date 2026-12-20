@@ -1,5 +1,5 @@
 use crate::io::{ConflictResolution, FileConflict, TransferMode};
-use std::fs::{File, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -785,6 +785,73 @@ pub fn create_dir(parent_dir: &Path, name: &str) -> Result<PathBuf, String> {
     Ok(target)
 }
 
+/// Creates a new empty file inside `parent_dir`, refusing to overwrite any existing entry.
+pub fn create_empty_file(parent_dir: &Path, name: &str) -> Result<PathBuf, String> {
+    let valid_name = validate_entry_name(name)?;
+    let target = parent_dir.join(valid_name);
+
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&target)
+        .map_err(|e| {
+            if e.kind() == std::io::ErrorKind::AlreadyExists {
+                format!("'{valid_name}' already exists.")
+            } else {
+                format!("Failed to create file '{valid_name}': {e}")
+            }
+        })?;
+    Ok(target)
+}
+
+/// Permanently deletes `paths` (bypassing OS Trash / Recycle Bin) with cooperative cancellation.
+/// Callers MUST gate this behind an explicit user confirmation modal.
+pub fn permanent_delete_entries<F>(
+    paths: &[PathBuf],
+    cancel: &AtomicBool,
+    mut on_progress: F,
+) -> TrashSummary
+where
+    F: FnMut(usize, usize, Option<&str>),
+{
+    let targets = filter_trash_targets(paths);
+    let total = targets.len();
+    let mut succeeded = Vec::new();
+    let mut failed = Vec::new();
+    let mut cancelled = false;
+
+    for (idx, path) in targets.iter().enumerate() {
+        if cancel.load(Ordering::Relaxed) {
+            cancelled = true;
+            break;
+        }
+        let item_label = path.file_name().map(|n| n.to_string_lossy().into_owned());
+        on_progress(idx, total, item_label.as_deref());
+
+        let result = match fs::symlink_metadata(path) {
+            Ok(meta) => {
+                if meta.file_type().is_dir() {
+                    fs::remove_dir_all(path)
+                } else {
+                    fs::remove_file(path)
+                }
+            }
+            Err(e) => Err(e),
+        };
+        match result {
+            Ok(()) => succeeded.push(path.clone()),
+            Err(e) => failed.push((path.clone(), e.to_string())),
+        }
+        on_progress(idx + 1, total, item_label.as_deref());
+    }
+
+    TrashSummary {
+        succeeded,
+        failed,
+        cancelled,
+    }
+}
+
 /// Renames `from` to `new_name` within the same parent directory, refusing collisions.
 pub fn rename_entry(from: &Path, new_name: &str) -> Result<PathBuf, String> {
     let valid_name = validate_entry_name(new_name)?;
@@ -803,6 +870,129 @@ pub fn rename_entry(from: &Path, new_name: &str) -> Result<PathBuf, String> {
     std::fs::rename(from, &target)
         .map_err(|e| format!("Failed to rename '{}': {e}", from.display()))?;
     Ok(target)
+}
+
+/// Detailed filesystem metadata snapshot shown in the Properties modal (`Alt+Enter`).
+#[derive(Debug, Clone)]
+pub struct EntryProperties {
+    pub is_dir: bool,
+    pub is_symlink: bool,
+    pub symlink_target: Option<PathBuf>,
+    pub total_bytes: u64,
+    pub file_count: usize,
+    pub dir_count: usize,
+    pub modified: Option<std::time::SystemTime>,
+    pub created: Option<std::time::SystemTime>,
+    pub permissions_text: String,
+}
+
+fn format_permissions_text(meta: &fs::Metadata) -> String {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = meta.permissions().mode() & 0o777;
+        let flag = |bit: u32, ch: char| if mode & bit != 0 { ch } else { '-' };
+        format!(
+            "{:04o} ({}{}{}{}{}{}{}{}{})",
+            mode,
+            flag(0o400, 'r'),
+            flag(0o200, 'w'),
+            flag(0o100, 'x'),
+            flag(0o040, 'r'),
+            flag(0o020, 'w'),
+            flag(0o010, 'x'),
+            flag(0o004, 'r'),
+            flag(0o002, 'w'),
+            flag(0o001, 'x'),
+        )
+    }
+    #[cfg(not(unix))]
+    {
+        if meta.permissions().readonly() {
+            "只读".to_string()
+        } else {
+            "可读写".to_string()
+        }
+    }
+}
+
+/// Recursively computes `(total_bytes, file_count, dir_count, cancelled)` for `dir`,
+/// skipping symlinks to avoid infinite loops and honoring cooperative cancellation.
+pub fn compute_dir_stats(dir: &Path, cancel: &AtomicBool) -> (u64, usize, usize, bool) {
+    let mut total_bytes = 0u64;
+    let mut file_count = 0usize;
+    let mut dir_count = 0usize;
+    let mut stack = vec![dir.to_path_buf()];
+
+    while let Some(cur) = stack.pop() {
+        if cancel.load(Ordering::Relaxed) {
+            return (total_bytes, file_count, dir_count, true);
+        }
+        let Ok(rd) = fs::read_dir(&cur) else {
+            continue;
+        };
+        for entry in rd.flatten() {
+            if cancel.load(Ordering::Relaxed) {
+                return (total_bytes, file_count, dir_count, true);
+            }
+            let p = entry.path();
+            let Ok(meta) = fs::symlink_metadata(&p) else {
+                continue;
+            };
+            let ft = meta.file_type();
+            if ft.is_symlink() {
+                file_count += 1;
+                total_bytes = total_bytes.saturating_add(meta.len());
+            } else if ft.is_dir() {
+                dir_count += 1;
+                stack.push(p);
+            } else {
+                file_count += 1;
+                total_bytes = total_bytes.saturating_add(meta.len());
+            }
+        }
+    }
+
+    (total_bytes, file_count, dir_count, false)
+}
+
+/// Recursively computes the total byte size of `dir`.
+pub fn compute_dir_size(dir: &Path, cancel: &AtomicBool) -> (u64, bool) {
+    let (bytes, _, _, cancelled) = compute_dir_stats(dir, cancel);
+    (bytes, cancelled)
+}
+
+/// Collects full properties for a file, directory, or symlink.
+pub fn compute_entry_properties(
+    path: &Path,
+    cancel: &AtomicBool,
+) -> Result<EntryProperties, String> {
+    let meta = fs::symlink_metadata(path)
+        .map_err(|e| format!("无法读取属性 '{}': {e}", path.display()))?;
+    let is_symlink = meta.file_type().is_symlink();
+    let symlink_target = if is_symlink {
+        fs::read_link(path).ok()
+    } else {
+        None
+    };
+    let is_dir = meta.file_type().is_dir();
+    let (total_bytes, file_count, dir_count, _cancelled) = if is_dir {
+        compute_dir_stats(path, cancel)
+    } else {
+        (meta.len(), 1, 0, false)
+    };
+
+    Ok(EntryProperties {
+        is_dir,
+        is_symlink,
+        symlink_target,
+        total_bytes,
+        file_count,
+        dir_count,
+        modified: meta.modified().ok(),
+        created: meta.created().ok(),
+        permissions_text: format_permissions_text(&meta),
+    })
 }
 
 #[cfg(test)]
@@ -1191,5 +1381,68 @@ mod tests {
         assert_eq!(fs::read(dst.join("a (1).txt")).unwrap(), b"new_a");
         assert_eq!(fs::read(dst.join("b.txt")).unwrap(), b"old_b");
         assert!(!dst.join("c.txt").exists());
+    }
+
+    #[test]
+    fn compute_entry_properties_and_dir_size_sum_nested_tree_and_respect_cancel() {
+        let dir = TempDir::new().expect("tempdir");
+        let root = dir.path().join("folder");
+        let sub = root.join("sub");
+        fs::create_dir_all(&sub).unwrap();
+        fs::write(root.join("a.bin"), vec![0u8; 120]).unwrap();
+        fs::write(sub.join("b.bin"), vec![1u8; 80]).unwrap();
+
+        let cancel = AtomicBool::new(false);
+        let (bytes, cancelled) = compute_dir_size(&root, &cancel);
+        assert!(!cancelled);
+        assert_eq!(bytes, 200);
+
+        let props = compute_entry_properties(&root, &cancel).unwrap();
+        assert!(props.is_dir);
+        assert_eq!(props.total_bytes, 200);
+        assert_eq!(props.file_count, 2);
+        assert_eq!(props.dir_count, 1);
+        assert!(!props.permissions_text.is_empty());
+
+        cancel.store(true, Ordering::Relaxed);
+        let (_, was_cancelled) = compute_dir_size(&root, &cancel);
+        assert!(was_cancelled);
+    }
+
+    #[test]
+    fn create_empty_file_refuses_overwrite_and_invalid_names() {
+        let dir = TempDir::new().expect("tempdir");
+        let created = create_empty_file(dir.path(), "notes.md").unwrap();
+        assert!(created.is_file());
+        assert_eq!(fs::read(&created).unwrap(), b"");
+
+        assert!(create_empty_file(dir.path(), "notes.md").is_err());
+        assert!(create_empty_file(dir.path(), "../escape.txt").is_err());
+        assert!(create_empty_file(dir.path(), "   ").is_err());
+    }
+
+    #[test]
+    fn permanent_delete_entries_removes_files_dirs_and_honors_cancel() {
+        let dir = TempDir::new().expect("tempdir");
+        let f1 = dir.path().join("a.txt");
+        let f2 = dir.path().join("b.txt");
+        let sub = dir.path().join("nested");
+        fs::write(&f1, b"1").unwrap();
+        fs::write(&f2, b"2").unwrap();
+        fs::create_dir_all(sub.join("deep")).unwrap();
+        fs::write(sub.join("deep/x.txt"), b"x").unwrap();
+
+        let cancel = AtomicBool::new(false);
+        let summary = permanent_delete_entries(&[f1.clone(), sub.clone()], &cancel, |_, _, _| {});
+        assert!(!summary.cancelled);
+        assert!(summary.failed.is_empty());
+        assert!(!f1.exists());
+        assert!(!sub.exists());
+        assert!(f2.exists());
+
+        cancel.store(true, Ordering::Relaxed);
+        let cancelled_summary = permanent_delete_entries(std::slice::from_ref(&f2), &cancel, |_, _, _| {});
+        assert!(cancelled_summary.cancelled);
+        assert!(f2.exists());
     }
 }

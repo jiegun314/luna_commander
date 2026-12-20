@@ -9,8 +9,8 @@ pub mod updater;
 pub mod watcher;
 pub mod worker;
 
-use crate::io::archive::ExtractSummary;
-use crate::io::ops::{TransferSummary, TrashSummary};
+use crate::io::archive::{ArchiveFormat, CreateArchiveSummary, ExtractSummary};
+use crate::io::ops::{EntryProperties, TransferSummary, TrashSummary};
 use crate::io::preview::{PreviewContent, VideoFrameSlot, VideoPlaybackParams};
 use crate::io::rename::{BatchRenameSummary, RenamePlan};
 use crate::io::search::{SearchResultItem, SearchSummary};
@@ -113,6 +113,12 @@ pub enum IoCommand {
         parent_dir: PathBuf,
         name: String,
     },
+    CreateFile {
+        pane: PaneSide,
+        tab_id: u64,
+        parent_dir: PathBuf,
+        name: String,
+    },
     RenameEntry {
         pane: PaneSide,
         tab_id: u64,
@@ -120,6 +126,14 @@ pub enum IoCommand {
         new_name: String,
     },
     TrashEntries {
+        task_id: u64,
+        pane: PaneSide,
+        tab_id: u64,
+        source_dir: PathBuf,
+        paths: Vec<PathBuf>,
+        cancel_flag: Arc<AtomicBool>,
+    },
+    PermanentDeleteEntries {
         task_id: u64,
         pane: PaneSide,
         tab_id: u64,
@@ -196,6 +210,27 @@ pub enum IoCommand {
         params: VideoPlaybackParams,
         cancel_flag: Arc<AtomicBool>,
         frame_slot: VideoFrameSlot,
+    },
+    OpenTerminal {
+        path: PathBuf,
+    },
+    InspectProperties {
+        request_id: u64,
+        path: PathBuf,
+        cancel_flag: Arc<AtomicBool>,
+    },
+    CalculateDirSizes {
+        pane: PaneSide,
+        tab_id: u64,
+        targets: Vec<PathBuf>,
+        cancel_flag: Arc<AtomicBool>,
+    },
+    CreateArchive {
+        task_id: u64,
+        sources: Vec<PathBuf>,
+        output_path: PathBuf,
+        format: ArchiveFormat,
+        cancel_flag: Arc<AtomicBool>,
     },
 }
 
@@ -316,4 +351,18 @@ pub enum IoEvent {
         result: Result<Option<PreparedUpdate>, String>,
     },
     NetworkInfoLoaded(platform::NetworkInfo),
+    PropertiesLoaded {
+        request_id: u64,
+        result: Result<EntryProperties, String>,
+    },
+    DirSizesCalculated {
+        pane: PaneSide,
+        tab_id: u64,
+        sizes: Vec<(PathBuf, u64)>,
+    },
+    CreateArchiveFinished {
+        task_id: u64,
+        output_dir: PathBuf,
+        result: Result<CreateArchiveSummary, String>,
+    },
 }

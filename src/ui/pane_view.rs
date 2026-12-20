@@ -38,6 +38,8 @@ pub enum PaneViewAction {
     NavigateTo(PaneSide, PathBuf),
     NavigateToInput(PaneSide, String),
     GoParent(PaneSide),
+    HistoryBack(PaneSide),
+    HistoryForward(PaneSide),
     Refresh(PaneSide),
     ToggleHidden(PaneSide),
     ChangeSort(PaneSide, SortColumn),
@@ -345,6 +347,34 @@ pub fn render_pane(
             // Top navigation & path bar
             crate::ui::centered_row(ui, 28.0, |ui| {
                 ui.spacing_mut().item_spacing.x = 3.0;
+                if ghost_icon_button(
+                    ui,
+                    cfg.theme_mode,
+                    Icon::ArrowLeft,
+                    COMPACT_ICON_BUTTON_SIZE,
+                    false,
+                    tab.can_go_back(),
+                )
+                .on_hover_text("后退 (Alt+Left)")
+                .clicked()
+                {
+                    actions.push(PaneViewAction::FocusPane(side));
+                    actions.push(PaneViewAction::HistoryBack(side));
+                }
+                if ghost_icon_button(
+                    ui,
+                    cfg.theme_mode,
+                    Icon::ArrowRight,
+                    COMPACT_ICON_BUTTON_SIZE,
+                    false,
+                    tab.can_go_forward(),
+                )
+                .on_hover_text("前进 (Alt+Right)")
+                .clicked()
+                {
+                    actions.push(PaneViewAction::FocusPane(side));
+                    actions.push(PaneViewAction::HistoryForward(side));
+                }
                 if ghost_icon_button(
                     ui,
                     cfg.theme_mode,
@@ -1169,6 +1199,52 @@ pub fn render_pane(
                                             side,
                                             &mut actions,
                                         );
+                                        context_menu_action(
+                                            ui,
+                                            tab,
+                                            opp_in_archive,
+                                            AppAction::PermanentDelete,
+                                            "永久删除 (Shift+Delete)...",
+                                            side,
+                                            &mut actions,
+                                        );
+                                        ui.separator();
+                                        context_menu_action(
+                                            ui,
+                                            tab,
+                                            opp_in_archive,
+                                            AppAction::CreateFile,
+                                            "新建空白文件 (Shift+F4)...",
+                                            side,
+                                            &mut actions,
+                                        );
+                                        context_menu_action(
+                                            ui,
+                                            tab,
+                                            opp_in_archive,
+                                            AppAction::ClipboardCopyFiles,
+                                            "复制文件 (Cmd/Ctrl+C)",
+                                            side,
+                                            &mut actions,
+                                        );
+                                        context_menu_action(
+                                            ui,
+                                            tab,
+                                            opp_in_archive,
+                                            AppAction::ClipboardCutFiles,
+                                            "剪切文件 (Cmd/Ctrl+X)",
+                                            side,
+                                            &mut actions,
+                                        );
+                                        context_menu_action(
+                                            ui,
+                                            tab,
+                                            opp_in_archive,
+                                            AppAction::ClipboardPasteFiles,
+                                            "粘贴文件到此处 (Cmd/Ctrl+V)",
+                                            side,
+                                            &mut actions,
+                                        );
                                         ui.separator();
                                         context_menu_action(
                                             ui,
@@ -1176,6 +1252,42 @@ pub fn render_pane(
                                             opp_in_archive,
                                             AppAction::CopySelectedPathsToClipboard,
                                             "复制路径",
+                                            side,
+                                            &mut actions,
+                                        );
+                                        context_menu_action(
+                                            ui,
+                                            tab,
+                                            opp_in_archive,
+                                            AppAction::CreateArchive,
+                                            "打包压缩 (Alt+F5)...",
+                                            side,
+                                            &mut actions,
+                                        );
+                                        context_menu_action(
+                                            ui,
+                                            tab,
+                                            opp_in_archive,
+                                            AppAction::CalculateDirSizes,
+                                            "计算文件夹大小",
+                                            side,
+                                            &mut actions,
+                                        );
+                                        context_menu_action(
+                                            ui,
+                                            tab,
+                                            opp_in_archive,
+                                            AppAction::OpenTerminal,
+                                            "在终端中打开 (F9)",
+                                            side,
+                                            &mut actions,
+                                        );
+                                        context_menu_action(
+                                            ui,
+                                            tab,
+                                            opp_in_archive,
+                                            AppAction::OpenProperties,
+                                            "属性 (Alt+Enter)",
                                             side,
                                             &mut actions,
                                         );
@@ -1441,7 +1553,10 @@ fn format_entry_name(entry: &DirEntryInfo) -> String {
 
 fn format_entry_size(entry: &DirEntryInfo) -> String {
     if entry.is_dir {
-        return "<DIR>".to_string();
+        return match entry.size {
+            Some(bytes) => format_bytes(bytes),
+            None => "<DIR>".to_string(),
+        };
     }
     match entry.size {
         Some(bytes) => format_bytes(bytes),

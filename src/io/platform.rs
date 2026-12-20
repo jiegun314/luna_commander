@@ -183,6 +183,74 @@ pub fn open_with_system(path: &Path) -> Result<(), String> {
         .map_err(|e| format!("Failed to open '{}': {e}", path.display()))
 }
 
+/// Opens an OS terminal emulator rooted at `dir`.
+pub fn open_terminal_in_dir(dir: &Path) -> Result<(), String> {
+    if !dir.is_dir() {
+        return Err(format!("目录不存在: '{}'", dir.display()));
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("/usr/bin/open")
+            .args(["-a", "Terminal"])
+            .arg(dir)
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| format!("无法打开 Terminal: {e}"))
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        if std::process::Command::new("wt.exe")
+            .arg("-d")
+            .arg(dir)
+            .spawn()
+            .is_ok()
+        {
+            return Ok(());
+        }
+        std::process::Command::new("cmd.exe")
+            .args(["/C", "start", "cmd.exe", "/K", "cd", "/D"])
+            .arg(dir)
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| format!("无法打开命令提示符: {e}"))
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let dir_str = dir.to_string_lossy().into_owned();
+        let candidates: [(&str, Vec<String>); 6] = [
+            ("x-terminal-emulator", vec![]),
+            (
+                "gnome-terminal",
+                vec![format!("--working-directory={dir_str}")],
+            ),
+            ("konsole", vec!["--workdir".to_string(), dir_str.clone()]),
+            (
+                "xfce4-terminal",
+                vec![format!("--working-directory={dir_str}")],
+            ),
+            ("kitty", vec!["--directory".to_string(), dir_str.clone()]),
+            (
+                "alacritty",
+                vec!["--working-directory".to_string(), dir_str],
+            ),
+        ];
+        for (bin, args) in candidates {
+            let mut cmd = std::process::Command::new(bin);
+            cmd.current_dir(dir);
+            for arg in args {
+                cmd.arg(arg);
+            }
+            if cmd.spawn().is_ok() {
+                return Ok(());
+            }
+        }
+        Err("未找到可用的系统终端程序".to_string())
+    }
+}
+
 /// Opens an HTTP/HTTPS URL in the operating system's default web browser.
 pub fn open_url(url: &str) -> Result<(), String> {
     if !url.starts_with("https://") && !url.starts_with("http://") {
@@ -900,6 +968,139 @@ pub fn take_native_drag_moved_flag() -> bool {
     #[cfg(not(target_os = "macos"))]
     {
         false
+    }
+}
+
+/// Writes file paths as native OS file objects onto the system clipboard (macOS `NSPasteboard`).
+/// Returns `Ok(Some(change_count))` on macOS so callers can detect later external clipboard writes,
+/// or `Ok(None)` on platforms using the internal app clipboard fallback.
+pub fn write_files_to_os_clipboard(paths: &[PathBuf]) -> Result<Option<isize>, String> {
+    if paths.is_empty() {
+        return Ok(None);
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use objc2::rc::autoreleasepool;
+        use objc2::runtime::AnyObject;
+        use objc2::{class, msg_send};
+        use objc2_foundation::NSString;
+
+        autoreleasepool(|_| unsafe {
+            let pb: *mut AnyObject = msg_send![class!(NSPasteboard), generalPasteboard];
+            if pb.is_null() {
+                return Err("无法访问系统剪贴板".to_string());
+            }
+            let arr: *mut AnyObject =
+                msg_send![class!(NSMutableArray), arrayWithCapacity: paths.len()];
+            for path in paths {
+                let ns_path = NSString::from_str(&path.to_string_lossy());
+                let url: *mut AnyObject = msg_send![class!(NSURL), fileURLWithPath: &*ns_path];
+                if !url.is_null() {
+                    let _: () = msg_send![arr, addObject: url];
+                }
+            }
+            let count: usize = msg_send![arr, count];
+            if count == 0 {
+                return Ok(None);
+            }
+            let _: isize = msg_send![pb, clearContents];
+            let ok: bool = msg_send![pb, writeObjects: arr];
+            if ok {
+                let change_count: isize = msg_send![pb, changeCount];
+                Ok(Some(change_count))
+            } else {
+                Err("写入系统文件剪贴板失败".to_string())
+            }
+        })
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = paths;
+        Ok(None)
+    }
+}
+
+/// Returns the OS pasteboard `changeCount` on macOS (`None` on other platforms).
+pub fn os_clipboard_change_count() -> Option<isize> {
+    #[cfg(target_os = "macos")]
+    {
+        use objc2::rc::autoreleasepool;
+        use objc2::runtime::AnyObject;
+        use objc2::{class, msg_send};
+
+        autoreleasepool(|_| unsafe {
+            let pb: *mut AnyObject = msg_send![class!(NSPasteboard), generalPasteboard];
+            if pb.is_null() {
+                return None;
+            }
+            let count: isize = msg_send![pb, changeCount];
+            Some(count)
+        })
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        None
+    }
+}
+
+/// Reads file paths from the native OS clipboard (macOS `NSPasteboard` file URLs), if present.
+pub fn read_files_from_os_clipboard() -> Vec<PathBuf> {
+    #[cfg(target_os = "macos")]
+    {
+        use objc2::rc::autoreleasepool;
+        use objc2::runtime::AnyObject;
+        use objc2::{class, msg_send};
+        use objc2_foundation::NSString;
+
+        autoreleasepool(|_| {
+            let mut out = Vec::new();
+            unsafe {
+                let pb: *mut AnyObject = msg_send![class!(NSPasteboard), generalPasteboard];
+                if pb.is_null() {
+                    return out;
+                }
+                let url_cls: *const AnyObject = class!(NSURL) as *const _ as *const AnyObject;
+                let classes: *mut AnyObject = msg_send![class!(NSArray), arrayWithObject: url_cls];
+                let yes_num: *mut AnyObject = msg_send![class!(NSNumber), numberWithBool: true];
+                let opts: *mut AnyObject = msg_send![
+                    class!(NSDictionary),
+                    dictionaryWithObject: yes_num,
+                    forKey: &*NSString::from_str("NSPasteboardURLReadingFileURLsOnlyKey")
+                ];
+                let objs: *mut AnyObject =
+                    msg_send![pb, readObjectsForClasses: classes, options: opts];
+                if objs.is_null() {
+                    return out;
+                }
+                let count: usize = msg_send![objs, count];
+                for idx in 0..count {
+                    let url: *mut AnyObject = msg_send![objs, objectAtIndex: idx];
+                    if url.is_null() {
+                        continue;
+                    }
+                    let is_url: bool = msg_send![url, isKindOfClass: url_cls];
+                    if !is_url {
+                        continue;
+                    }
+                    let is_file: bool = msg_send![url, isFileURL];
+                    if !is_file {
+                        continue;
+                    }
+                    let path_ns: *mut NSString = msg_send![url, path];
+                    if !path_ns.is_null() {
+                        let s = (*path_ns).to_string();
+                        if !s.is_empty() {
+                            out.push(PathBuf::from(s));
+                        }
+                    }
+                }
+            }
+            out
+        })
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Vec::new()
     }
 }
 

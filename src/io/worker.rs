@@ -3,7 +3,7 @@ use crate::io::preview::{load_preview_with_settings, run_video_stream};
 use crate::io::rename::execute_batch_rename;
 use crate::io::search::{run_search, SearchParams};
 use crate::io::watcher::DirWatcherHandle;
-use crate::io::{dir, ops, platform, ConflictResolution, IoCommand, IoEvent, TransferMode};
+use crate::io::{archive, dir, ops, platform, ConflictResolution, IoCommand, IoEvent, TransferMode};
 use crate::state::persist::save_state_to_dir;
 use crossbeam_channel::{Receiver, Sender};
 use std::collections::HashMap;
@@ -205,6 +205,21 @@ impl IoWorker {
                             });
                             worker_ctx.request_repaint();
                         }
+                        IoCommand::CreateFile {
+                            pane,
+                            tab_id,
+                            parent_dir,
+                            name,
+                        } => {
+                            let result = ops::create_empty_file(&parent_dir, &name);
+                            let _ = worker_event_tx.send(IoEvent::CreateDirFinished {
+                                pane,
+                                tab_id,
+                                parent_dir,
+                                result,
+                            });
+                            worker_ctx.request_repaint();
+                        }
                         IoCommand::RenameEntry {
                             pane,
                             tab_id,
@@ -281,6 +296,130 @@ impl IoWorker {
                                 disk_space,
                             });
                             worker_ctx.request_repaint();
+                        }
+                        IoCommand::PermanentDeleteEntries {
+                            task_id,
+                            pane,
+                            tab_id,
+                            source_dir,
+                            paths,
+                            cancel_flag,
+                        } => {
+                            let tx = worker_event_tx.clone();
+                            let ctx = worker_ctx.clone();
+                            std::thread::spawn(move || {
+                                let summary = ops::permanent_delete_entries(
+                                    &paths,
+                                    &cancel_flag,
+                                    |completed, total, current_item| {
+                                        let _ = tx.send(IoEvent::TaskProgress {
+                                            task_id,
+                                            completed,
+                                            total,
+                                            bytes_done: 0,
+                                            bytes_total: 0,
+                                            current_item: current_item.map(str::to_string),
+                                        });
+                                        ctx.request_repaint();
+                                    },
+                                );
+                                let _ = tx.send(IoEvent::TrashFinished {
+                                    task_id,
+                                    pane,
+                                    tab_id,
+                                    source_dir,
+                                    summary,
+                                });
+                                ctx.request_repaint();
+                            });
+                        }
+                        IoCommand::OpenTerminal { path } => {
+                            if let Err(message) = platform::open_terminal_in_dir(&path) {
+                                let _ = worker_event_tx.send(IoEvent::ActionError { message });
+                                worker_ctx.request_repaint();
+                            }
+                        }
+                        IoCommand::InspectProperties {
+                            request_id,
+                            path,
+                            cancel_flag,
+                        } => {
+                            let tx = worker_event_tx.clone();
+                            let ctx = worker_ctx.clone();
+                            std::thread::spawn(move || {
+                                let result = ops::compute_entry_properties(&path, &cancel_flag);
+                                let _ = tx.send(IoEvent::PropertiesLoaded { request_id, result });
+                                ctx.request_repaint();
+                            });
+                        }
+                        IoCommand::CalculateDirSizes {
+                            pane,
+                            tab_id,
+                            targets,
+                            cancel_flag,
+                        } => {
+                            let tx = worker_event_tx.clone();
+                            let ctx = worker_ctx.clone();
+                            std::thread::spawn(move || {
+                                let mut sizes = Vec::new();
+                                for target in targets {
+                                    if cancel_flag.load(std::sync::atomic::Ordering::Relaxed) {
+                                        break;
+                                    }
+                                    if target.is_dir() {
+                                        let (bytes, cancelled) =
+                                            ops::compute_dir_size(&target, &cancel_flag);
+                                        if !cancelled {
+                                            sizes.push((target, bytes));
+                                        }
+                                    }
+                                }
+                                let _ = tx.send(IoEvent::DirSizesCalculated {
+                                    pane,
+                                    tab_id,
+                                    sizes,
+                                });
+                                ctx.request_repaint();
+                            });
+                        }
+                        IoCommand::CreateArchive {
+                            task_id,
+                            sources,
+                            output_path,
+                            format,
+                            cancel_flag,
+                        } => {
+                            let tx = worker_event_tx.clone();
+                            let ctx = worker_ctx.clone();
+                            let output_dir = output_path
+                                .parent()
+                                .map(std::path::Path::to_path_buf)
+                                .unwrap_or_else(|| PathBuf::from("."));
+                            std::thread::spawn(move || {
+                                let result = archive::create_archive(
+                                    &sources,
+                                    &output_path,
+                                    format,
+                                    &cancel_flag,
+                                    |completed, total, item| {
+                                        let _ = tx.send(IoEvent::TaskProgress {
+                                            task_id,
+                                            completed,
+                                            total,
+                                            bytes_done: 0,
+                                            bytes_total: 0,
+                                            current_item: item.map(str::to_string),
+                                        });
+                                        ctx.request_repaint();
+                                    },
+                                );
+                                let _ = tx.send(IoEvent::CreateArchiveFinished {
+                                    task_id,
+                                    output_dir,
+                                    result,
+                                });
+                                ctx.request_repaint();
+                            });
                         }
                         _ => {}
                     }

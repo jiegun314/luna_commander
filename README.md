@@ -118,6 +118,22 @@ Prebuilt **macOS (`.app`)** and **Windows (`x86_64`)** archives are built automa
 
 ## Changelog
 
+### v0.1.14
+- **Added**:
+  - **Directory History Back/Forward & Hotlist**: Per-tab `forward_history` stack with path-bar Back/Forward buttons (`Alt+Left` / `Alt+Right`) and `Cmd/Ctrl+D` Hotlist modal combining favorites, quick-access locations, and recent history (with one-click add-to-favorites).
+  - **Async Folder Size Calculation & Properties Modal**: Recursive `compute_dir_size` / `compute_entry_properties` with cooperative cancellation, Unix permission formatting, symlink target display, context-menu folder size fill-in (with automatic re-sorting when sorted by `Size`), and `Alt+Enter` Properties modal.
+  - **Archive Creation (`Alt+F5`)**: Background `.zip` and `.tar.gz` creation via `create_archive` with atomic `.part` writes, cooperative cancellation, progress reporting, and self-containment/empty-source guards.
+  - **Open Terminal in Current Directory (`F9`)**: Cross-platform `open_terminal_in_dir` supporting macOS `Terminal`, Windows `wt.exe`/`cmd.exe`, and common Linux terminal emulators.
+  - **Create Empty File (`Shift+F4`)**: Atomic `create_new` modal dialog refusing overwrite of existing files or invalid names.
+  - **Permanent Delete (`Shift+Delete`)**: Explicit warning-red confirmation modal (`ConfirmPermanentDelete`, **never** triggered by pressing `Enter`) bypassing Trash with cooperative cancellation; standard `F8`/`Delete` continues defaulting safely to OS Trash.
+  - **File Clipboard Copy/Cut/Paste (`Cmd/Ctrl+C/X/V`)**: Internal `FileClipboardState` with native macOS `NSPasteboard` file URL sync (`autoreleasepool` + `isKindOfClass:` + `changeCount` generation guard so stale internal cuts never fire after external text copies), refreshing all affected source parent dirs on Move.
+  - **Multi-line DNS Display**: Left sidebar Network Info card now splits multiple DNS servers onto separate right-aligned rows.
+  - Synced `ShortcutsHelp` modal table with all new shortcuts.
+- **Fixed**:
+  - Prevented `Enter` from confirming permanent deletion in `ConfirmPermanentDelete`.
+  - Pressing `Esc` to close the `Properties` modal now cancels in-flight recursive directory scans.
+  - Guarded `HistoryBack`/`HistoryForward` on `TabLockMode::Locked` tabs so navigating opens a new tab without corrupting the locked tab's history stack or leaving `skip_history_push` set.
+
 ### v0.1.13
 - **Added**:
   - Cross-platform `DiskSpaceInfo` (`total_bytes`, `used_bytes`, `available_bytes`, `usage_ratio()`) queried asynchronously on the background I/O worker (`statvfs` on Unix/macOS, `GetDiskFreeSpaceExW` on Windows) for both directory reads and archive browsing.

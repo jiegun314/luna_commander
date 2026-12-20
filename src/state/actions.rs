@@ -15,6 +15,11 @@ pub enum AppAction {
     Rename,
     MultiRename,
     TrashDelete,
+    PermanentDelete,
+    CreateFile,
+    ClipboardCopyFiles,
+    ClipboardCutFiles,
+    ClipboardPasteFiles,
     RevealInSystemFileManager,
     Quit,
     SelectAll,
@@ -26,6 +31,13 @@ pub enum AppAction {
     CloseTab,
     SwapPanes,
     Refresh,
+    HistoryBack,
+    HistoryForward,
+    OpenHotlist,
+    OpenTerminal,
+    OpenProperties,
+    CalculateDirSizes,
+    CreateArchive,
     GoParent,
     OpenFilter,
     ToggleHidden,
@@ -112,6 +124,7 @@ pub fn can_execute_for_tab(
         | AppAction::DeselectAll
         | AppAction::InvertSelection
         | AppAction::OpenSearch
+        | AppAction::OpenHotlist
         | AppAction::NewTab
         | AppAction::CloseTab
         | AppAction::Refresh
@@ -137,6 +150,12 @@ pub fn can_execute_for_tab(
         | AppAction::IncreaseFileListFontSize
         | AppAction::DecreaseFileListFontSize => true,
         AppAction::GoParent => in_archive || tab.current_path.parent().is_some(),
+        AppAction::HistoryBack => tab.can_go_back(),
+        AppAction::HistoryForward => tab.can_go_forward(),
+        AppAction::OpenTerminal => !in_archive,
+        AppAction::OpenProperties => !in_archive && cursor_is_non_parent,
+        AppAction::CalculateDirSizes => !in_archive && has_targets,
+        AppAction::CreateArchive => !in_archive && has_targets,
         AppAction::RevealInSystemFileManager => !in_archive,
         AppAction::SwapPanes => !in_archive && !opp_in_archive,
         AppAction::OpenExternal => !in_archive && cursor_is_regular_file,
@@ -146,8 +165,14 @@ pub fn can_execute_for_tab(
         AppAction::Rename => {
             !in_archive && cursor_is_non_parent && tab.selected_paths.len() <= 1
         }
-        AppAction::MultiRename | AppAction::TrashDelete => !in_archive && has_targets,
-        AppAction::CreateDir => !in_archive,
+        AppAction::MultiRename
+        | AppAction::TrashDelete
+        | AppAction::PermanentDelete
+        | AppAction::ClipboardCopyFiles
+        | AppAction::ClipboardCutFiles => !in_archive && has_targets,
+        AppAction::CreateDir | AppAction::CreateFile | AppAction::ClipboardPasteFiles => {
+            !in_archive
+        }
     }
 }
 

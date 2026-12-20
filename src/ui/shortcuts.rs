@@ -166,6 +166,39 @@ pub fn collect_shortcuts(
         if i.consume_key(Modifiers::NONE, Key::F8) || i.consume_key(Modifiers::NONE, Key::Delete) {
             actions.push(ShortcutAction::App(AppAction::TrashDelete));
         }
+        if i.consume_key(Modifiers::SHIFT, Key::Delete) {
+            actions.push(ShortcutAction::App(AppAction::PermanentDelete));
+        }
+        if i.consume_key(Modifiers::SHIFT, Key::F4) {
+            actions.push(ShortcutAction::App(AppAction::CreateFile));
+        }
+        if i.consume_key(Modifiers::COMMAND, Key::C) {
+            actions.push(ShortcutAction::App(AppAction::ClipboardCopyFiles));
+        }
+        if i.consume_key(Modifiers::COMMAND, Key::X) {
+            actions.push(ShortcutAction::App(AppAction::ClipboardCutFiles));
+        }
+        if i.consume_key(Modifiers::COMMAND, Key::V) {
+            actions.push(ShortcutAction::App(AppAction::ClipboardPasteFiles));
+        }
+        if i.consume_key(Modifiers::NONE, Key::F9) {
+            actions.push(ShortcutAction::App(AppAction::OpenTerminal));
+        }
+        if i.consume_key(Modifiers::ALT, Key::ArrowLeft) {
+            actions.push(ShortcutAction::App(AppAction::HistoryBack));
+        }
+        if i.consume_key(Modifiers::ALT, Key::ArrowRight) {
+            actions.push(ShortcutAction::App(AppAction::HistoryForward));
+        }
+        if i.consume_key(Modifiers::COMMAND, Key::D) {
+            actions.push(ShortcutAction::App(AppAction::OpenHotlist));
+        }
+        if i.consume_key(Modifiers::ALT, Key::Enter) {
+            actions.push(ShortcutAction::App(AppAction::OpenProperties));
+        }
+        if i.consume_key(Modifiers::ALT, Key::F5) {
+            actions.push(ShortcutAction::App(AppAction::CreateArchive));
+        }
     });
 
     actions

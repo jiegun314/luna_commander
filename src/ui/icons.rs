@@ -364,6 +364,13 @@ pub fn toolbar_icon_for_action(
 ) -> Option<Icon> {
     Some(match action {
         AppAction::Refresh => Icon::RefreshCw,
+        AppAction::HistoryBack => Icon::ArrowLeft,
+        AppAction::HistoryForward => Icon::ArrowRight,
+        AppAction::OpenHotlist => Icon::Bookmark,
+        AppAction::OpenTerminal => Icon::Terminal,
+        AppAction::OpenProperties => Icon::Info,
+        AppAction::CalculateDirSizes => Icon::HardDrive,
+        AppAction::CreateArchive => Icon::FileArchive,
         AppAction::GoParent => Icon::CornerLeftUp,
         AppAction::ToggleHidden => {
             if show_hidden {
@@ -377,6 +384,11 @@ pub fn toolbar_icon_for_action(
         AppAction::CloseTab => Icon::X,
         AppAction::SwapPanes => Icon::ArrowLeftRight,
         AppAction::CreateDir => Icon::FolderPlus,
+        AppAction::CreateFile => Icon::FilePlus,
+        AppAction::PermanentDelete => Icon::Trash2,
+        AppAction::ClipboardCopyFiles => Icon::Copy,
+        AppAction::ClipboardCutFiles => Icon::Scissors,
+        AppAction::ClipboardPasteFiles => Icon::ClipboardPaste,
         AppAction::CopyOrExtract => {
             if in_archive {
                 Icon::FolderUp

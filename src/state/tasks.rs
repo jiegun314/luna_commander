@@ -11,6 +11,7 @@ pub enum TaskKind {
     Move,
     Trash,
     Extract,
+    Archive,
 }
 
 /// Live state of an in-flight background task.

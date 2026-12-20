@@ -1,3 +1,4 @@
+use crate::io::archive::ArchiveFormat;
 use crate::io::ops::validate_entry_name;
 use crate::io::rename::{build_rename_plan, RenameItemStatus, RenamePlan};
 use crate::io::updater::{InstallTarget, PreparedUpdate, GITHUB_OWNER, GITHUB_REPO};
@@ -106,6 +107,18 @@ pub enum DialogAction {
         parent_dir: PathBuf,
         name: String,
     },
+    SubmitNewFile {
+        pane: PaneSide,
+        tab_id: u64,
+        parent_dir: PathBuf,
+        name: String,
+    },
+    SubmitPermanentDelete {
+        pane: PaneSide,
+        tab_id: u64,
+        source_dir: PathBuf,
+        paths: Vec<PathBuf>,
+    },
     SubmitRename {
         pane: PaneSide,
         tab_id: u64,
@@ -154,6 +167,16 @@ pub enum DialogAction {
     RestartAndInstallUpdate(PreparedUpdate),
     SavePreviewSettings(PreviewSettings),
     RefreshFfmpegStatus(String),
+    HotlistNavigate(PathBuf),
+    HotlistAddFavorite(PathBuf),
+    CopyTextToClipboard(String),
+    SubmitCreateArchive {
+        source_pane: PaneSide,
+        source_tab_id: u64,
+        sources: Vec<PathBuf>,
+        output_path: PathBuf,
+        format: ArchiveFormat,
+    },
 }
 
 /// Renders the currently active modal dialog (if any) with live online update state.
@@ -167,13 +190,19 @@ pub fn render_modal(
     let esc_pressed = ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
     if esc_pressed {
         surrender_current_focus(ctx);
-        if let ActiveModal::Conflict { task_id, .. } = modal {
-            return DialogAction::ResolveConflict {
-                task_id: *task_id,
-                resolution: ConflictResolution::CancelTask,
-            };
+        match modal {
+            ActiveModal::Conflict { task_id, .. } => {
+                return DialogAction::ResolveConflict {
+                    task_id: *task_id,
+                    resolution: ConflictResolution::CancelTask,
+                };
+            }
+            ActiveModal::Properties { cancel_flag, .. } => {
+                cancel_flag.store(true, std::sync::atomic::Ordering::Relaxed);
+                return DialogAction::Cancel;
+            }
+            _ => return DialogAction::Cancel,
         }
-        return DialogAction::Cancel;
     }
 
     let enter_pressed = ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
@@ -185,9 +214,16 @@ pub fn render_modal(
         ActiveModal::Conflict { .. } => 580.0,
         ActiveModal::ShortcutsHelp => 560.0,
         ActiveModal::About => 540.0,
-        ActiveModal::ConfirmTrash { .. } | ActiveModal::ConfirmTransfer { .. } => 440.0,
+        ActiveModal::Hotlist { .. } => 500.0,
+        ActiveModal::Properties { .. } => 500.0,
+        ActiveModal::CreateArchive { .. } => 480.0,
+        ActiveModal::ConfirmTrash { .. }
+        | ActiveModal::ConfirmPermanentDelete { .. }
+        | ActiveModal::ConfirmTransfer { .. } => 440.0,
         ActiveModal::ConfirmDropTransfer { .. } => 460.0,
-        ActiveModal::Mkdir { .. } | ActiveModal::Rename { .. } => 420.0,
+        ActiveModal::Mkdir { .. } | ActiveModal::NewFile { .. } | ActiveModal::Rename { .. } => {
+            420.0
+        }
     };
 
     let mut action = DialogAction::None;
@@ -1010,9 +1046,17 @@ pub fn render_modal(
                                     ("F4", "使用系统默认程序打开"),
                                     ("F5 / F6", "复制（或提取）/ 移动到对侧面板"),
                                     ("F7", "新建文件夹"),
+                                    ("Shift + F4", "新建空白文件"),
                                     ("F2 / Shift+F6", "重命名项目"),
                                     ("Cmd/Ctrl + M", "批量重命名工具（正则）"),
+                                    ("Cmd/Ctrl + C / X / V", "复制 / 剪切 / 粘贴文件"),
+                                    ("Alt + F5", "打包压缩为 .zip / .tar.gz"),
+                                    ("Alt + Enter", "查看属性 / 递归统计文件夹大小"),
+                                    ("Alt + ← / →", "目录历史后退 / 前进"),
+                                    ("Cmd/Ctrl + D", "常用目录快速跳转"),
+                                    ("F9", "在当前目录打开系统终端"),
                                     ("F8 / Delete", "移入系统废纸篓 / 回收站"),
+                                    ("Shift + Delete", "永久删除（二次确认）"),
                                     ("Cmd/Ctrl + F", "全局递归查找面板"),
                                 ][..],
                             ),
@@ -1649,6 +1693,526 @@ pub fn render_modal(
                     action = DialogAction::RefreshFfmpegStatus(draft.ffmpeg_custom_dir.clone());
                 }
             }
+            ActiveModal::Hotlist {
+                current_dir,
+                entries,
+                favorites,
+                recent,
+            } => {
+                let mut close_clicked = false;
+                let mut navigate_to: Option<PathBuf> = None;
+                let mut add_fav: Option<PathBuf> = None;
+
+                ui.horizontal(|ui| {
+                    modal_icon_badge(
+                        ui,
+                        Icon::Bookmark,
+                        style.badge_accent_bg,
+                        style.badge_accent_fg,
+                    );
+                    ui.add_space(12.0);
+                    ui.vertical(|ui| {
+                        modal_title(ui, &style, "常用目录快速跳转 (Cmd/Ctrl+D)");
+                        modal_desc(ui, &style, &format!("当前: {}", current_dir.display()));
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::TOP), |ui| {
+                        if ui.button("✕").on_hover_text("关闭 (Esc)").clicked() {
+                            close_clicked = true;
+                        }
+                    });
+                });
+
+                ui.add_space(10.0);
+                egui::ScrollArea::vertical()
+                    .id_salt("hotlist_scroll")
+                    .max_height(340.0)
+                    .show(ui, |ui| {
+                        if !favorites.is_empty() {
+                            ui.label(egui::RichText::new("个人收藏").strong().size(12.0));
+                            ui.add_space(4.0);
+                            for (label, path) in favorites.iter() {
+                                let text = format!("★  {label}    {}", path.display());
+                                if ui
+                                    .add(
+                                        egui::Button::new(egui::RichText::new(text).size(12.5))
+                                            .min_size(egui::vec2(ui.available_width(), 26.0))
+                                            .frame(false),
+                                    )
+                                    .on_hover_text(path.to_string_lossy().as_ref())
+                                    .clicked()
+                                {
+                                    navigate_to = Some(path.clone());
+                                }
+                            }
+                            ui.add_space(8.0);
+                        }
+
+                        if !entries.is_empty() {
+                            ui.label(egui::RichText::new("快速访问").strong().size(12.0));
+                            ui.add_space(4.0);
+                            for (label, path) in entries.iter() {
+                                let text = format!("{label}    {}", path.display());
+                                if ui
+                                    .add(
+                                        egui::Button::new(egui::RichText::new(text).size(12.5))
+                                            .min_size(egui::vec2(ui.available_width(), 26.0))
+                                            .frame(false),
+                                    )
+                                    .on_hover_text(path.to_string_lossy().as_ref())
+                                    .clicked()
+                                {
+                                    navigate_to = Some(path.clone());
+                                }
+                            }
+                            ui.add_space(8.0);
+                        }
+
+                        if !recent.is_empty() {
+                            ui.label(egui::RichText::new("最近访问历史").strong().size(12.0));
+                            ui.add_space(4.0);
+                            for path in recent.iter() {
+                                let text = path.to_string_lossy().into_owned();
+                                if ui
+                                    .add(
+                                        egui::Button::new(egui::RichText::new(&text).size(12.0))
+                                            .min_size(egui::vec2(ui.available_width(), 24.0))
+                                            .frame(false),
+                                    )
+                                    .on_hover_text(text.as_str())
+                                    .clicked()
+                                {
+                                    navigate_to = Some(path.clone());
+                                }
+                            }
+                        }
+                    });
+
+                ui.add_space(12.0);
+                let already_fav = favorites.iter().any(|(_, p)| p == current_dir);
+                modal_button_row(ui, |ui| {
+                    if ui
+                        .add_enabled(
+                            !already_fav,
+                            modal_primary_button(
+                                &style,
+                                if already_fav {
+                                    "当前目录已收藏"
+                                } else {
+                                    "将当前目录加入收藏"
+                                },
+                            ),
+                        )
+                        .clicked()
+                    {
+                        add_fav = Some(current_dir.clone());
+                    }
+                    ui.add_space(8.0);
+                    if ui
+                        .add(modal_secondary_button(&style, "关闭 (Esc)"))
+                        .clicked()
+                    {
+                        close_clicked = true;
+                    }
+                });
+
+                if let Some(p) = navigate_to {
+                    surrender_current_focus(ctx);
+                    action = DialogAction::HotlistNavigate(p);
+                } else if let Some(p) = add_fav {
+                    surrender_current_focus(ctx);
+                    action = DialogAction::HotlistAddFavorite(p);
+                } else if close_clicked {
+                    surrender_current_focus(ctx);
+                    action = DialogAction::Cancel;
+                }
+            }
+            ActiveModal::Properties {
+                path,
+                properties,
+                cancel_flag,
+                ..
+            } => {
+                let mut close_clicked = enter_pressed;
+                let mut copy_path = false;
+                let title = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| path.to_string_lossy().into_owned());
+
+                ui.horizontal(|ui| {
+                    modal_icon_badge(
+                        ui,
+                        Icon::Info,
+                        style.badge_accent_bg,
+                        style.badge_accent_fg,
+                    );
+                    ui.add_space(12.0);
+                    ui.vertical(|ui| {
+                        modal_title(ui, &style, &format!("属性 — {title}"));
+                        modal_desc(ui, &style, &path.to_string_lossy());
+                    });
+                });
+
+                ui.add_space(12.0);
+                match properties {
+                    None => {
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.label("正在后台统计大小与属性...");
+                        });
+                    }
+                    Some(Err(err)) => {
+                        ui.colored_label(Color32::from_rgb(220, 100, 100), err.as_str());
+                    }
+                    Some(Ok(props)) => {
+                        let kind_label = if props.is_symlink {
+                            "符号链接"
+                        } else if props.is_dir {
+                            "文件夹"
+                        } else {
+                            "文件"
+                        };
+                        let size_text = format!(
+                            "{} ({} 字节)",
+                            format_bytes(props.total_bytes),
+                            props.total_bytes
+                        );
+                        egui::Grid::new("properties_grid")
+                            .num_columns(2)
+                            .spacing([16.0, 6.0])
+                            .show(ui, |ui| {
+                                ui.label(egui::RichText::new("类型").color(style.description_color));
+                                ui.label(kind_label);
+                                ui.end_row();
+
+                                ui.label(egui::RichText::new("大小").color(style.description_color));
+                                ui.label(egui::RichText::new(size_text).strong());
+                                ui.end_row();
+
+                                if props.is_dir {
+                                    ui.label(
+                                        egui::RichText::new("包含内容").color(style.description_color),
+                                    );
+                                    ui.label(format!(
+                                        "{} 个文件，{} 个子文件夹",
+                                        props.file_count, props.dir_count
+                                    ));
+                                    ui.end_row();
+                                }
+
+                                ui.label(egui::RichText::new("权限").color(style.description_color));
+                                ui.label(&props.permissions_text);
+                                ui.end_row();
+
+                                ui.label(
+                                    egui::RichText::new("修改时间").color(style.description_color),
+                                );
+                                ui.label(format_modified(props.modified));
+                                ui.end_row();
+
+                                ui.label(
+                                    egui::RichText::new("创建时间").color(style.description_color),
+                                );
+                                ui.label(format_modified(props.created));
+                                ui.end_row();
+
+                                if let Some(target) = &props.symlink_target {
+                                    ui.label(
+                                        egui::RichText::new("链接目标")
+                                            .color(style.description_color),
+                                    );
+                                    ui.label(target.to_string_lossy().as_ref());
+                                    ui.end_row();
+                                }
+                            });
+                    }
+                }
+
+                ui.add_space(16.0);
+                modal_button_row(ui, |ui| {
+                    if ui.add(modal_secondary_button(&style, "复制路径")).clicked() {
+                        copy_path = true;
+                    }
+                    ui.add_space(8.0);
+                    if ui
+                        .add(modal_primary_button(&style, "关闭 (Esc)"))
+                        .clicked()
+                    {
+                        close_clicked = true;
+                    }
+                });
+
+                if copy_path {
+                    action = DialogAction::CopyTextToClipboard(path.to_string_lossy().into_owned());
+                } else if close_clicked {
+                    cancel_flag.store(true, std::sync::atomic::Ordering::Relaxed);
+                    surrender_current_focus(ctx);
+                    action = DialogAction::Cancel;
+                }
+            }
+            ActiveModal::CreateArchive {
+                source_pane,
+                source_tab_id,
+                target_dir,
+                sources,
+                archive_name,
+                format,
+                error,
+                just_opened,
+            } => {
+                let mut submit = enter_pressed;
+                let mut cancel = false;
+
+                ui.horizontal(|ui| {
+                    modal_icon_badge(
+                        ui,
+                        Icon::FileArchive,
+                        style.badge_accent_bg,
+                        style.badge_accent_fg,
+                    );
+                    ui.add_space(12.0);
+                    ui.vertical(|ui| {
+                        modal_title(
+                            ui,
+                            &style,
+                            &format!("打包压缩 {} 个项目 (Alt+F5)", sources.len()),
+                        );
+                        modal_desc(ui, &style, &format!("输出目录: {}", target_dir.display()));
+                    });
+                });
+
+                ui.add_space(12.0);
+                ui.horizontal(|ui| {
+                    ui.label("格式:");
+                    for fmt in [ArchiveFormat::Zip, ArchiveFormat::TarGz] {
+                        if settings_option_pill(ui, &style, *format == fmt, fmt.label()).clicked()
+                            && *format != fmt
+                        {
+                            let stem = archive_name
+                                .strip_suffix(".tar.gz")
+                                .or_else(|| archive_name.strip_suffix(".tgz"))
+                                .or_else(|| archive_name.strip_suffix(".zip"))
+                                .unwrap_or(archive_name.as_str())
+                                .to_string();
+                            *format = fmt;
+                            *archive_name = format!("{stem}{}", fmt.extension());
+                            *error = None;
+                        }
+                    }
+                });
+
+                ui.add_space(8.0);
+                ui.label("压缩包文件名:");
+                let mut out = crate::ui::centered_singleline(archive_name)
+                    .desired_width(ui.available_width())
+                    .show(ui);
+                if *just_opened {
+                    out.response.request_focus();
+                    let stem_len = archive_name
+                        .strip_suffix(format.extension())
+                        .unwrap_or(archive_name.as_str())
+                        .chars()
+                        .count();
+                    out.state.cursor.set_char_range(Some(CCursorRange::two(
+                        CCursor::new(0),
+                        CCursor::new(stem_len),
+                    )));
+                    out.state.store(ctx, out.response.id);
+                    *just_opened = false;
+                }
+                if out.response.changed() {
+                    *error = None;
+                }
+
+                if let Some(err) = error.as_deref() {
+                    ui.add_space(6.0);
+                    ui.colored_label(Color32::from_rgb(220, 100, 100), err);
+                }
+
+                ui.add_space(16.0);
+                modal_button_row(ui, |ui| {
+                    if ui
+                        .add(modal_primary_button(&style, "开始压缩 (Enter)"))
+                        .clicked()
+                    {
+                        submit = true;
+                    }
+                    ui.add_space(8.0);
+                    if ui
+                        .add(modal_secondary_button(&style, "取消 (Esc)"))
+                        .clicked()
+                    {
+                        cancel = true;
+                    }
+                });
+
+                if cancel {
+                    surrender_current_focus(ctx);
+                    action = DialogAction::Cancel;
+                } else if submit {
+                    let trimmed = archive_name.trim().to_string();
+                    if let Err(msg) = validate_entry_name(&trimmed) {
+                        *error = Some(msg);
+                    } else {
+                        let final_name = if trimmed
+                            .to_ascii_lowercase()
+                            .ends_with(format.extension())
+                        {
+                            trimmed
+                        } else {
+                            format!("{trimmed}{}", format.extension())
+                        };
+                        let output_path = target_dir.join(&final_name);
+                        surrender_current_focus(ctx);
+                        action = DialogAction::SubmitCreateArchive {
+                            source_pane: *source_pane,
+                            source_tab_id: *source_tab_id,
+                            sources: sources.clone(),
+                            output_path,
+                            format: *format,
+                        };
+                    }
+                }
+            }
+            ActiveModal::NewFile {
+                pane,
+                tab_id,
+                parent_dir,
+                input,
+                error,
+                just_opened,
+            } => {
+                let mut confirm = enter_pressed;
+                let mut cancel = false;
+                ui.horizontal(|ui| {
+                    modal_icon_badge(
+                        ui,
+                        Icon::FilePlus,
+                        style.badge_accent_bg,
+                        style.badge_accent_fg,
+                    );
+                    ui.add_space(14.0);
+                    ui.vertical(|ui| {
+                        ui.set_max_width(340.0);
+                        modal_title(ui, &style, "新建空白文件 (Shift+F4)");
+                        ui.add_space(4.0);
+                        modal_desc(ui, &style, &format!("位置: {}", parent_dir.display()));
+                    });
+                });
+                ui.add_space(10.0);
+                let mut out = crate::ui::centered_singleline(input)
+                    .desired_width(ui.available_width())
+                    .hint_text("例如: notes.md、README.txt、.gitignore")
+                    .show(ui);
+                if *just_opened {
+                    out.response.request_focus();
+                    let len = input.chars().count();
+                    out.state.cursor.set_char_range(Some(CCursorRange::two(
+                        CCursor::new(0),
+                        CCursor::new(len),
+                    )));
+                    out.state.store(ctx, out.response.id);
+                    *just_opened = false;
+                }
+                if out.response.changed() {
+                    *error = None;
+                }
+                if let Some(err) = error.as_deref() {
+                    ui.add_space(6.0);
+                    ui.colored_label(Color32::from_rgb(220, 100, 100), err);
+                }
+                ui.add_space(14.0);
+                modal_button_row(ui, |ui| {
+                    if ui.add(modal_primary_button(&style, "创建 (Enter)")).clicked() {
+                        confirm = true;
+                    }
+                    ui.add_space(8.0);
+                    if ui.add(modal_secondary_button(&style, "取消 (Esc)")).clicked() {
+                        cancel = true;
+                    }
+                });
+                if cancel {
+                    surrender_current_focus(ctx);
+                    action = DialogAction::Cancel;
+                } else if confirm {
+                    match validate_entry_name(input) {
+                        Ok(valid) => {
+                            let name = valid.to_string();
+                            surrender_current_focus(ctx);
+                            action = DialogAction::SubmitNewFile {
+                                pane: *pane,
+                                tab_id: *tab_id,
+                                parent_dir: parent_dir.clone(),
+                                name,
+                            };
+                        }
+                        Err(msg) => *error = Some(msg),
+                    }
+                }
+            }
+            ActiveModal::ConfirmPermanentDelete {
+                pane,
+                tab_id,
+                source_dir,
+                paths,
+            } => {
+                // Never allow pressing Enter to trigger irreversible permanent deletion.
+                let mut confirm = false;
+                let mut cancel = false;
+                let heading = if paths.len() == 1 {
+                    let name = paths[0]
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| paths[0].display().to_string());
+                    format!("确定永久删除 “{name}”？")
+                } else {
+                    format!("确定永久删除这 {} 个项目？", paths.len())
+                };
+                ui.horizontal(|ui| {
+                    modal_icon_badge(
+                        ui,
+                        Icon::TriangleAlert,
+                        style.badge_destructive_bg,
+                        style.badge_destructive_fg,
+                    );
+                    ui.add_space(14.0);
+                    ui.vertical(|ui| {
+                        ui.set_max_width(360.0);
+                        modal_title(ui, &style, &heading);
+                        ui.add_space(6.0);
+                        modal_desc(
+                            ui,
+                            &style,
+                            "此操作会直接从磁盘彻底删除，不经过系统回收站且无法恢复。",
+                        );
+                    });
+                });
+                ui.add_space(16.0);
+                modal_button_row(ui, |ui| {
+                    if ui
+                        .add(modal_destructive_button(&style, "永久删除"))
+                        .clicked()
+                    {
+                        confirm = true;
+                    }
+                    ui.add_space(8.0);
+                    if ui.add(modal_secondary_button(&style, "取消")).clicked() {
+                        cancel = true;
+                    }
+                });
+                if cancel {
+                    surrender_current_focus(ctx);
+                    action = DialogAction::Cancel;
+                } else if confirm {
+                    surrender_current_focus(ctx);
+                    action = DialogAction::SubmitPermanentDelete {
+                        pane: *pane,
+                        tab_id: *tab_id,
+                        source_dir: source_dir.clone(),
+                        paths: paths.clone(),
+                    };
+                }
+            }
         });
 
     action
@@ -2134,5 +2698,89 @@ mod tests {
                 "frame {frame} modal rect jittered: got ({min_x}, {max_x}, {w}x{h}), expected ({base_min_x}, {base_max_x}, {base_w}x{base_h}); all={rects:?}"
             );
         }
+    }
+
+    #[test]
+    fn permanent_delete_ignores_enter_and_properties_cancels_on_esc() {
+        let ctx = egui::Context::default();
+        ctx.set_fonts(crate::ui::fonts::build_font_definitions(&[]));
+        let mut mirror = String::new();
+        let target = InstallTarget::Unsupported("test".to_string());
+
+        let mut perm_modal = ActiveModal::ConfirmPermanentDelete {
+            pane: PaneSide::Left,
+            tab_id: 1,
+            source_dir: PathBuf::from("/tmp"),
+            paths: vec![PathBuf::from("/tmp/do_not_delete.txt")],
+        };
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1280.0, 800.0),
+                )),
+                events: vec![egui::Event::Key {
+                    key: Key::Enter,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                }],
+                ..Default::default()
+            },
+            |ui| {
+                let action = render_modal(
+                    ui.ctx(),
+                    &mut perm_modal,
+                    &UpdateStatus::Idle,
+                    &target,
+                    &mut mirror,
+                );
+                assert!(
+                    matches!(action, DialogAction::None),
+                    "Enter must NEVER confirm permanent deletion"
+                );
+            },
+        );
+        out.textures_delta.clear();
+
+        let cancel_flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mut props_modal = ActiveModal::Properties {
+            request_id: 1,
+            path: PathBuf::from("/tmp"),
+            properties: None,
+            cancel_flag: std::sync::Arc::clone(&cancel_flag),
+        };
+        let mut out2 = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1280.0, 800.0),
+                )),
+                events: vec![egui::Event::Key {
+                    key: Key::Escape,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                }],
+                ..Default::default()
+            },
+            |ui| {
+                let action = render_modal(
+                    ui.ctx(),
+                    &mut props_modal,
+                    &UpdateStatus::Idle,
+                    &target,
+                    &mut mirror,
+                );
+                assert!(matches!(action, DialogAction::Cancel));
+            },
+        );
+        out2.textures_delta.clear();
+        assert!(
+            cancel_flag.load(std::sync::atomic::Ordering::Relaxed),
+            "Esc closing Properties modal must cancel background scan"
+        );
     }
 }

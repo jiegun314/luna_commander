@@ -552,6 +552,263 @@ fn write_stream_bounded<R: Read>(
     Ok(())
 }
 
+/// Supported output formats for creating new archives (`Alt+F5`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArchiveFormat {
+    Zip,
+    TarGz,
+}
+
+impl ArchiveFormat {
+    pub fn extension(self) -> &'static str {
+        match self {
+            Self::Zip => ".zip",
+            Self::TarGz => ".tar.gz",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Zip => "ZIP (.zip)",
+            Self::TarGz => "TAR.GZ (.tar.gz)",
+        }
+    }
+}
+
+/// Summary of a background archive creation task.
+#[derive(Debug, Clone)]
+pub struct CreateArchiveSummary {
+    pub archived_count: usize,
+    pub output_path: PathBuf,
+    pub failed: Vec<(String, String)>,
+    pub cancelled: bool,
+}
+
+fn collect_archive_sources(
+    sources: &[PathBuf],
+    cancel: &AtomicBool,
+) -> (Vec<(PathBuf, String, bool)>, bool) {
+    let mut items = Vec::new();
+    for src in sources {
+        if cancel.load(Ordering::Relaxed) {
+            return (items, true);
+        }
+        let Ok(meta) = std::fs::symlink_metadata(src) else {
+            continue;
+        };
+        let base_name = src
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "item".to_string());
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        if meta.file_type().is_dir() {
+            let mut stack = vec![(src.clone(), base_name)];
+            while let Some((dir, rel)) = stack.pop() {
+                if cancel.load(Ordering::Relaxed) {
+                    return (items, true);
+                }
+                items.push((dir.clone(), rel.clone(), true));
+                let Ok(rd) = std::fs::read_dir(&dir) else {
+                    continue;
+                };
+                for entry in rd.flatten() {
+                    if cancel.load(Ordering::Relaxed) {
+                        return (items, true);
+                    }
+                    let p = entry.path();
+                    let Ok(em) = std::fs::symlink_metadata(&p) else {
+                        continue;
+                    };
+                    if em.file_type().is_symlink() {
+                        continue;
+                    }
+                    let name = entry.file_name().to_string_lossy().into_owned();
+                    let child_rel = format!("{rel}/{name}");
+                    if em.file_type().is_dir() {
+                        stack.push((p, child_rel));
+                    } else {
+                        items.push((p, child_rel, false));
+                    }
+                }
+            }
+        } else {
+            items.push((src.clone(), base_name, false));
+        }
+    }
+    (items, false)
+}
+
+/// Compresses `sources` into `output_path` atomically (via a temporary `.part` file),
+/// preserving directory structure and honoring cooperative cancellation.
+pub fn create_archive<F>(
+    sources: &[PathBuf],
+    output_path: &Path,
+    format: ArchiveFormat,
+    cancel: &AtomicBool,
+    mut on_progress: F,
+) -> Result<CreateArchiveSummary, String>
+where
+    F: FnMut(usize, usize, Option<&str>),
+{
+    if sources.is_empty() {
+        return Err("没有可打包的文件或目录".to_string());
+    }
+    if output_path.exists() {
+        return Err(format!("目标压缩包已存在: {}", output_path.display()));
+    }
+    if let Some(parent) = output_path.parent() {
+        for src in sources {
+            if src.is_dir() && (parent == src || parent.starts_with(src)) {
+                return Err("输出压缩包不能放在待压缩目录内部".to_string());
+            }
+        }
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("无法创建目标目录 '{}': {e}", parent.display()))?;
+    }
+
+    let (items, cancelled_scan) = collect_archive_sources(sources, cancel);
+    if cancelled_scan {
+        return Ok(CreateArchiveSummary {
+            archived_count: 0,
+            output_path: output_path.to_path_buf(),
+            failed: Vec::new(),
+            cancelled: true,
+        });
+    }
+    if items.is_empty() {
+        return Err("没有可打包的有效文件或目录（符号链接已跳过）".to_string());
+    }
+
+    let part_path = PathBuf::from(format!("{}.part", output_path.display()));
+    let _ = std::fs::remove_file(&part_path);
+    let total = items.len();
+    let mut archived_count = 0usize;
+    let mut failed = Vec::new();
+    let mut cancelled = false;
+
+    let result: Result<(), String> = (|| match format {
+        ArchiveFormat::Zip => {
+            let file = File::create(&part_path)
+                .map_err(|e| format!("创建临时压缩包失败: {e}"))?;
+            let mut zip = zip::ZipWriter::new(file);
+            let opts = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Deflated);
+            let mut buf = vec![0u8; COPY_BUF_SIZE];
+
+            for (idx, (src, rel, is_dir)) in items.iter().enumerate() {
+                if cancel.load(Ordering::Relaxed) {
+                    cancelled = true;
+                    break;
+                }
+                on_progress(idx, total, Some(rel.as_str()));
+                if *is_dir {
+                    let dir_name = format!("{}/", rel.trim_end_matches('/'));
+                    if let Err(e) = zip.add_directory(&dir_name, opts) {
+                        failed.push((rel.clone(), e.to_string()));
+                    } else {
+                        archived_count += 1;
+                    }
+                } else {
+                    match File::open(src) {
+                        Ok(mut reader) => {
+                            if let Err(e) = zip.start_file(rel, opts) {
+                                failed.push((rel.clone(), e.to_string()));
+                                continue;
+                            }
+                            let mut copy_err = None;
+                            loop {
+                                if cancel.load(Ordering::Relaxed) {
+                                    cancelled = true;
+                                    break;
+                                }
+                                match reader.read(&mut buf) {
+                                    Ok(0) => break,
+                                    Ok(n) => {
+                                        if let Err(e) = zip.write_all(&buf[..n]) {
+                                            copy_err = Some(e.to_string());
+                                            break;
+                                        }
+                                    }
+                                    Err(e) => {
+                                        copy_err = Some(e.to_string());
+                                        break;
+                                    }
+                                }
+                            }
+                            if cancelled {
+                                break;
+                            }
+                            if let Some(e) = copy_err {
+                                failed.push((rel.clone(), e));
+                            } else {
+                                archived_count += 1;
+                            }
+                        }
+                        Err(e) => failed.push((rel.clone(), e.to_string())),
+                    }
+                }
+                on_progress(idx + 1, total, Some(rel.as_str()));
+            }
+            if !cancelled {
+                zip.finish().map_err(|e| format!("完成 ZIP 归档失败: {e}"))?;
+            }
+            Ok(())
+        }
+        ArchiveFormat::TarGz => {
+            let file = File::create(&part_path)
+                .map_err(|e| format!("创建临时压缩包失败: {e}"))?;
+            let enc = flate2::write::GzEncoder::new(file, flate2::Compression::default());
+            let mut builder = tar::Builder::new(enc);
+
+            for (idx, (src, rel, is_dir)) in items.iter().enumerate() {
+                if cancel.load(Ordering::Relaxed) {
+                    cancelled = true;
+                    break;
+                }
+                on_progress(idx, total, Some(rel.as_str()));
+                let res = if *is_dir {
+                    builder.append_dir(rel, src)
+                } else {
+                    builder.append_path_with_name(src, rel)
+                };
+                match res {
+                    Ok(()) => archived_count += 1,
+                    Err(e) => failed.push((rel.clone(), e.to_string())),
+                }
+                on_progress(idx + 1, total, Some(rel.as_str()));
+            }
+            if !cancelled {
+                let enc = builder
+                    .into_inner()
+                    .map_err(|e| format!("写入 TAR 归档失败: {e}"))?;
+                enc.finish()
+                    .map_err(|e| format!("完成 GZIP 压缩失败: {e}"))?;
+            }
+            Ok(())
+        }
+    })();
+
+    if cancelled || result.is_err() {
+        let _ = std::fs::remove_file(&part_path);
+        result?;
+    } else {
+        std::fs::rename(&part_path, output_path).map_err(|e| {
+            let _ = std::fs::remove_file(&part_path);
+            format!("保存压缩包失败: {e}")
+        })?;
+    }
+
+    Ok(CreateArchiveSummary {
+        archived_count,
+        output_path: output_path.to_path_buf(),
+        failed,
+        cancelled,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -702,5 +959,46 @@ mod tests {
             sanitize_archive_rel_path("dir/sub/file.txt").unwrap(),
             PathBuf::from("dir").join("sub").join("file.txt")
         );
+    }
+
+    #[test]
+    fn create_archive_builds_readable_zip_and_targz_in_temp_dir() {
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let src_dir = dir.path().join("sample");
+        std::fs::create_dir_all(src_dir.join("nested")).unwrap();
+        std::fs::write(src_dir.join("hello.txt"), b"hello").unwrap();
+        std::fs::write(src_dir.join("nested/data.bin"), b"123456").unwrap();
+
+        let cancel = AtomicBool::new(false);
+        for (name, fmt) in [
+            ("out.zip", ArchiveFormat::Zip),
+            ("out.tar.gz", ArchiveFormat::TarGz),
+        ] {
+            let out_path = dir.path().join(name);
+            let summary =
+                create_archive(std::slice::from_ref(&src_dir), &out_path, fmt, &cancel, |_, _, _| {})
+                    .unwrap();
+            assert!(!summary.cancelled);
+            assert!(summary.failed.is_empty());
+            assert!(out_path.is_file());
+            assert!(!PathBuf::from(format!("{}.part", out_path.display())).exists());
+
+            let top_entries = read_archive_dir(&out_path, "").unwrap();
+            assert!(top_entries.iter().any(|e| e.name == "sample" && e.is_dir));
+            let inner = read_archive_dir(&out_path, "sample").unwrap();
+            assert!(inner.iter().any(|e| e.name == "hello.txt" && !e.is_dir));
+            assert!(inner.iter().any(|e| e.name == "nested" && e.is_dir));
+        }
+
+        // Output archive placed inside source directory must be rejected.
+        let nested_out = src_dir.join("self.zip");
+        assert!(create_archive(
+            std::slice::from_ref(&src_dir),
+            &nested_out,
+            ArchiveFormat::Zip,
+            &cancel,
+            |_, _, _| {}
+        )
+        .is_err());
     }
 }

@@ -101,6 +101,8 @@ pub struct TabState {
     pub path_editing: bool,
     pub focus_path_requested: bool,
     pub history: Vec<PathBuf>,
+    pub forward_history: Vec<PathBuf>,
+    pub skip_history_push: bool,
     pub entries: Vec<DirEntryInfo>,
     pub visible_indices: Vec<usize>,
     pub sort_order: SortOrder,
@@ -132,6 +134,8 @@ impl TabState {
             path_editing: false,
             focus_path_requested: false,
             history: Vec::new(),
+            forward_history: Vec::new(),
+            skip_history_push: false,
             entries: Vec::new(),
             visible_indices: Vec::new(),
             sort_order: SortOrder::default(),
@@ -152,7 +156,37 @@ impl TabState {
         }
     }
 
-    /// Returns true if the tab is in any locked mode.
+    /// Returns `true` if there is a previous directory in this tab's back history.
+    pub fn can_go_back(&self) -> bool {
+        !self.history.is_empty()
+    }
+
+    /// Returns `true` if there is a directory in this tab's forward history.
+    pub fn can_go_forward(&self) -> bool {
+        !self.forward_history.is_empty()
+    }
+
+    /// Pops the previous directory to navigate back to, saving `current_path` in `forward_history`.
+    pub fn pop_history_back(&mut self) -> Option<PathBuf> {
+        let target = self.history.pop()?;
+        if self.forward_history.last() != Some(&self.current_path) {
+            self.forward_history.push(self.current_path.clone());
+        }
+        self.skip_history_push = true;
+        Some(target)
+    }
+
+    /// Pops the next directory to navigate forward to, saving `current_path` in `history`.
+    pub fn pop_history_forward(&mut self) -> Option<PathBuf> {
+        let target = self.forward_history.pop()?;
+        if self.history.last() != Some(&self.current_path) {
+            self.history.push(self.current_path.clone());
+        }
+        self.skip_history_push = true;
+        Some(target)
+    }
+
+    /// Returns `true` if the tab is in any locked mode.
     pub fn is_locked(&self) -> bool {
         self.lock_mode != TabLockMode::Unlocked
     }
@@ -434,9 +468,22 @@ impl TabState {
             None
         };
         if path_changed {
-            self.history.push(self.current_path.clone());
+            if !self.skip_history_push {
+                if self.history.last() != Some(&self.current_path) {
+                    self.history.push(self.current_path.clone());
+                    const MAX_HISTORY: usize = 64;
+                    if self.history.len() > MAX_HISTORY {
+                        let excess = self.history.len() - MAX_HISTORY;
+                        self.history.drain(0..excess);
+                    }
+                }
+                self.forward_history.clear();
+            }
+            self.skip_history_push = false;
             self.current_path = path.clone();
             self.selected_paths.clear();
+        } else {
+            self.skip_history_push = false;
         }
         self.path_input = path.to_string_lossy().into_owned();
 
@@ -1092,5 +1139,38 @@ mod tests {
         assert_eq!(pane.tabs[1].locked_root, None);
         pane.close_tab(1, PathBuf::from("/tmp"));
         assert_eq!(pane.tabs.len(), 1);
+    }
+
+    #[test]
+    fn history_back_and_forward_preserve_and_clear_branch() {
+        let mut tab = TabState::new(1, PathBuf::from("/a"));
+        assert!(!tab.can_go_back());
+        assert!(!tab.can_go_forward());
+
+        tab.apply_loaded_entries(PathBuf::from("/b"), Ok(vec![]));
+        tab.apply_loaded_entries(PathBuf::from("/c"), Ok(vec![]));
+        assert!(tab.can_go_back());
+        assert!(!tab.can_go_forward());
+
+        let back = tab.pop_history_back().unwrap();
+        assert_eq!(back, PathBuf::from("/b"));
+        tab.apply_loaded_entries(back, Ok(vec![]));
+        assert_eq!(tab.current_path, PathBuf::from("/b"));
+        assert!(tab.can_go_forward());
+        assert!(tab.can_go_back());
+
+        let fwd = tab.pop_history_forward().unwrap();
+        assert_eq!(fwd, PathBuf::from("/c"));
+        tab.apply_loaded_entries(fwd, Ok(vec![]));
+        assert_eq!(tab.current_path, PathBuf::from("/c"));
+        assert!(!tab.can_go_forward());
+
+        // Going back then navigating to a new branch clears forward history.
+        let back2 = tab.pop_history_back().unwrap();
+        tab.apply_loaded_entries(back2, Ok(vec![]));
+        assert!(tab.can_go_forward());
+        tab.apply_loaded_entries(PathBuf::from("/d"), Ok(vec![]));
+        assert!(!tab.can_go_forward());
+        assert_eq!(tab.history, vec![PathBuf::from("/a"), PathBuf::from("/b")]);
     }
 }

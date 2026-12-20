@@ -432,6 +432,47 @@ fn render_quick_apps_section(
     }
 }
 
+fn split_dns_entries(raw: &str) -> Vec<&str> {
+    let entries: Vec<&str> = raw
+        .split([',', ';', '\n', '\r'])
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    if entries.is_empty() {
+        vec!["-"]
+    } else {
+        entries
+    }
+}
+
+fn render_network_info_row(
+    ui: &mut egui::Ui,
+    label: &str,
+    value: &str,
+    pal: &crate::ui::theme::ThemePalette,
+) {
+    ui.horizontal(|ui| {
+        if !label.is_empty() {
+            ui.label(
+                egui::RichText::new(label)
+                    .size(11.0)
+                    .color(pal.text_secondary),
+            );
+        }
+        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(value)
+                        .size(11.0)
+                        .color(pal.text_primary),
+                )
+                .truncate(),
+            )
+            .on_hover_text(value);
+        });
+    });
+}
+
 fn render_network_info_card(
     ui: &mut egui::Ui,
     info: Option<&crate::io::platform::NetworkInfo>,
@@ -473,26 +514,13 @@ fn render_network_info_card(
                 ("IP 地址", net.ip_address.as_str()),
                 ("子网掩码", net.subnet_mask.as_str()),
                 ("网关地址", net.gateway.as_str()),
-                ("DNS", net.dns.as_str()),
             ] {
-                ui.horizontal(|ui| {
-                    ui.label(
-                        egui::RichText::new(label)
-                            .size(11.0)
-                            .color(pal.text_secondary),
-                    );
-                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                        ui.add(
-                            egui::Label::new(
-                                egui::RichText::new(value)
-                                    .size(11.0)
-                                    .color(pal.text_primary),
-                            )
-                            .truncate(),
-                        )
-                        .on_hover_text(value);
-                    });
-                });
+                render_network_info_row(ui, label, value, pal);
+            }
+            let dns_entries = split_dns_entries(&net.dns);
+            for (idx, dns) in dns_entries.into_iter().enumerate() {
+                let label = if idx == 0 { "DNS" } else { "" };
+                render_network_info_row(ui, label, dns, pal);
             }
         });
 }
@@ -562,5 +590,20 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn split_dns_entries_separates_multiple_servers_and_falls_back_to_dash() {
+        assert_eq!(split_dns_entries(""), vec!["-"]);
+        assert_eq!(split_dns_entries("  -  "), vec!["-"]);
+        assert_eq!(split_dns_entries("114.114.114.114"), vec!["114.114.114.114"]);
+        assert_eq!(
+            split_dns_entries("172.16.0.1, 1.1.1.1"),
+            vec!["172.16.0.1", "1.1.1.1"]
+        );
+        assert_eq!(
+            split_dns_entries("8.8.8.8; 8.8.4.4\n1.0.0.1"),
+            vec!["8.8.8.8", "8.8.4.4", "1.0.0.1"]
+        );
     }
 }

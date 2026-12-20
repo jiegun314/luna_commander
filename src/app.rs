@@ -10,7 +10,7 @@ use crate::io::worker::IoWorker;
 use crate::io::platform::NativeDragOutcome;
 use crate::io::{platform, IoCommand, IoEvent, TransferMode};
 use crate::state::actions::{can_execute_action, AppAction};
-use crate::state::pane::{TabLockMode, TabState};
+use crate::state::pane::{SortColumn, TabLockMode, TabState};
 use crate::state::persist::{
     default_config_dir, load_state_from_dir, save_state_to_dir, snapshot_from_app_state,
     ColumnWidths, PersistenceDebouncer, ThemeMode, MAX_FILE_LIST_FONT_SIZE,
@@ -18,8 +18,9 @@ use crate::state::persist::{
 };
 use crate::state::tasks::TaskKind;
 use crate::state::{
-    collect_dropped_paths, is_app_launch_candidate, is_pointer_leaving_window, ActiveModal,
-    AppState, DragDropState, InlineRenameState, PaneSide, PendingInlineRename, UpdateStatus,
+    collect_dropped_paths, is_app_launch_candidate, is_pointer_leaving_window,
+    resolve_clipboard_paste, ActiveModal, AppState, DragDropState, InlineRenameState, PaneSide,
+    PendingInlineRename, UpdateStatus,
 };
 use crate::ui::dialogs::{render_modal, DialogAction};
 use crate::ui::function_bar::render_function_key_bar;
@@ -212,16 +213,38 @@ impl FileManagerApp {
                     summary,
                 } => {
                     self.state.tasks.remove(task_id);
-                    if summary.mode == TransferMode::Move
-                        && let Some(tab) = self.state.pane_mut(source_pane).tab_by_id_mut(source_tab_id)
-                    {
-                        tab.remove_selected_paths(&summary.succeeded);
+                    if summary.mode == TransferMode::Move {
+                        if let Some(tab) =
+                            self.state.pane_mut(source_pane).tab_by_id_mut(source_tab_id)
+                        {
+                            tab.remove_selected_paths(&summary.succeeded);
+                        }
+                        if !summary.succeeded.is_empty()
+                            && let Some(ref mut clip) = self.state.file_clipboard
+                            && clip.is_cut
+                        {
+                            let moved: HashSet<&PathBuf> = summary.succeeded.iter().collect();
+                            clip.paths.retain(|p| !moved.contains(p));
+                            if clip.paths.is_empty() {
+                                self.state.file_clipboard = None;
+                            }
+                        }
                     }
 
-                    // Refresh source and destination panes if they are still viewing those directories.
+                    // Refresh source, all moved-item parent dirs, and destination panes.
+                    let mut dirty_dirs: HashSet<PathBuf> = HashSet::new();
+                    dirty_dirs.insert(source_dir.clone());
+                    dirty_dirs.insert(target_dir.clone());
+                    if summary.mode == TransferMode::Move {
+                        for p in &summary.succeeded {
+                            if let Some(parent) = p.parent() {
+                                dirty_dirs.insert(parent.to_path_buf());
+                            }
+                        }
+                    }
                     for side in [PaneSide::Left, PaneSide::Right] {
                         let tab = self.state.pane_mut(side).active_tab_mut();
-                        if tab.current_path == source_dir || tab.current_path == target_dir {
+                        if dirty_dirs.contains(&tab.current_path) {
                             tab.is_loading = true;
                             let tab_id = tab.id;
                             let path = tab.current_path.clone();
@@ -311,6 +334,86 @@ impl FileManagerApp {
                 }
                 IoEvent::NetworkInfoLoaded(info) => {
                     self.state.network_info = Some(info);
+                }
+                IoEvent::PropertiesLoaded { request_id, result } => {
+                    if let Some(ActiveModal::Properties {
+                        request_id: active_id,
+                        properties,
+                        ..
+                    }) = &mut self.state.modal
+                        && *active_id == request_id
+                    {
+                        *properties = Some(result);
+                    }
+                }
+                IoEvent::DirSizesCalculated {
+                    pane,
+                    tab_id,
+                    sizes,
+                } => {
+                    if let Some(tab) = self.state.pane_mut(pane).tab_by_id_mut(tab_id) {
+                        let prev_cursor = tab.cursor_entry().map(|e| e.path.clone());
+                        for (dir_path, bytes) in &sizes {
+                            if let Some(entry) = tab.entries.iter_mut().find(|e| &e.path == dir_path)
+                            {
+                                entry.size = Some(*bytes);
+                            }
+                        }
+                        if !sizes.is_empty() {
+                            if tab.sort_order.column == SortColumn::Size {
+                                crate::io::dir::sort_entries(
+                                    &mut tab.entries,
+                                    tab.sort_order.column,
+                                    tab.sort_order.ascending,
+                                );
+                                tab.rebuild_visible_indices();
+                                if let Some(prev) = prev_cursor
+                                    && let Some(row) = tab
+                                        .visible_indices
+                                        .iter()
+                                        .position(|&idx| tab.entries[idx].path == prev)
+                                {
+                                    tab.cursor_index = row;
+                                }
+                            }
+                            self.state.status_message =
+                                Some(format!("已计算 {} 个文件夹大小", sizes.len()));
+                        }
+                    }
+                }
+                IoEvent::CreateArchiveFinished {
+                    task_id,
+                    output_dir,
+                    result,
+                } => {
+                    self.state.tasks.remove(task_id);
+                    match result {
+                        Ok(summary) => {
+                            let mut set = HashSet::new();
+                            set.insert(output_dir);
+                            self.refresh_tabs_for_dirs(&set);
+                            if summary.cancelled {
+                                self.state.status_message = Some("打包压缩已取消".to_string());
+                            } else if !summary.failed.is_empty() {
+                                self.state.status_message = Some(format!(
+                                    "打包完成（{} 项成功，{} 项失败）",
+                                    summary.archived_count,
+                                    summary.failed.len()
+                                ));
+                            } else {
+                                let name = summary
+                                    .output_path
+                                    .file_name()
+                                    .map(|n| n.to_string_lossy().into_owned())
+                                    .unwrap_or_default();
+                                self.state.status_message =
+                                    Some(format!("已创建压缩包: {name}（{} 项）", summary.archived_count));
+                            }
+                        }
+                        Err(err) => {
+                            self.state.status_message = Some(err);
+                        }
+                    }
                 }
                 IoEvent::SearchBatch {
                     search_id,
@@ -937,6 +1040,252 @@ impl FileManagerApp {
                         Some(format!("Copied {} path(s) to clipboard.", paths.len()));
                 }
             }
+            AppAction::HistoryBack => {
+                let side = self.state.active_side;
+                self.navigate_history_back(side);
+            }
+            AppAction::HistoryForward => {
+                let side = self.state.active_side;
+                self.navigate_history_forward(side);
+            }
+            AppAction::OpenHotlist => {
+                let tab = self.state.active_pane().active_tab();
+                let current_dir = tab.current_path.clone();
+                let mut recent: Vec<PathBuf> = Vec::new();
+                for p in tab.history.iter().rev() {
+                    if p != &current_dir && !recent.contains(p) {
+                        recent.push(p.clone());
+                        if recent.len() >= 12 {
+                            break;
+                        }
+                    }
+                }
+                let entries: Vec<(String, PathBuf)> = self
+                    .state
+                    .sidebar
+                    .sections
+                    .quick_access
+                    .iter()
+                    .chain(self.state.sidebar.sections.locations.iter())
+                    .map(|e| (e.label.clone(), e.path.clone()))
+                    .collect();
+                let favorites: Vec<(String, PathBuf)> = self
+                    .state
+                    .sidebar
+                    .sections
+                    .favorites
+                    .iter()
+                    .map(|e| (e.label.clone(), e.path.clone()))
+                    .collect();
+                self.state.modal = Some(ActiveModal::Hotlist {
+                    current_dir,
+                    entries,
+                    favorites,
+                    recent,
+                });
+            }
+            AppAction::OpenTerminal => {
+                let path = self.state.active_pane().active_tab().current_path.clone();
+                self.worker.send(IoCommand::OpenTerminal { path });
+            }
+            AppAction::OpenProperties => {
+                if let Some(entry) = self.state.active_pane().active_tab().cursor_entry()
+                    && entry.name != ".."
+                {
+                    let path = entry.path.clone();
+                    let request_id = self.state.alloc_properties_request_id();
+                    let cancel_flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+                    self.state.modal = Some(ActiveModal::Properties {
+                        request_id,
+                        path: path.clone(),
+                        properties: None,
+                        cancel_flag: std::sync::Arc::clone(&cancel_flag),
+                    });
+                    self.worker.send(IoCommand::InspectProperties {
+                        request_id,
+                        path,
+                        cancel_flag,
+                    });
+                }
+            }
+            AppAction::CalculateDirSizes => {
+                let side = self.state.active_side;
+                let tab = self.state.pane(side).active_tab();
+                let tab_id = tab.id;
+                let targets: Vec<PathBuf> = tab
+                    .collect_target_paths()
+                    .into_iter()
+                    .filter(|p| {
+                        tab.entries
+                            .iter()
+                            .any(|e| &e.path == p && e.is_dir && e.name != "..")
+                    })
+                    .collect();
+                if targets.is_empty() {
+                    self.state.status_message = Some("请先选中至少一个文件夹".to_string());
+                } else {
+                    let cancel_flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+                    self.state.status_message =
+                        Some(format!("正在后台计算 {} 个文件夹大小...", targets.len()));
+                    self.worker.send(IoCommand::CalculateDirSizes {
+                        pane: side,
+                        tab_id,
+                        targets,
+                        cancel_flag,
+                    });
+                }
+            }
+            AppAction::CreateArchive => {
+                let side = self.state.active_side;
+                let tab = self.state.pane(side).active_tab();
+                if tab.archive_location.is_some() {
+                    self.state.status_message = Some("压缩包内不支持再次打包压缩".to_string());
+                } else {
+                    let sources = tab.collect_target_paths();
+                    if !sources.is_empty() {
+                        let format = crate::io::archive::ArchiveFormat::Zip;
+                        let stem = if sources.len() == 1 {
+                            sources[0]
+                                .file_stem()
+                                .or_else(|| sources[0].file_name())
+                                .map(|n| n.to_string_lossy().into_owned())
+                                .filter(|s| !s.is_empty())
+                                .unwrap_or_else(|| "archive".to_string())
+                        } else {
+                            tab.current_path
+                                .file_name()
+                                .map(|n| n.to_string_lossy().into_owned())
+                                .filter(|s| !s.is_empty())
+                                .unwrap_or_else(|| "archive".to_string())
+                        };
+                        self.state.modal = Some(ActiveModal::CreateArchive {
+                            source_pane: side,
+                            source_tab_id: tab.id,
+                            target_dir: tab.current_path.clone(),
+                            sources,
+                            archive_name: format!("{stem}{}", format.extension()),
+                            format,
+                            error: None,
+                            just_opened: true,
+                        });
+                    }
+                }
+            }
+            AppAction::CreateFile => {
+                let side = self.state.active_side;
+                let tab = self.state.pane(side).active_tab();
+                if tab.archive_location.is_none() {
+                    self.state.modal = Some(ActiveModal::NewFile {
+                        pane: side,
+                        tab_id: tab.id,
+                        parent_dir: tab.current_path.clone(),
+                        input: String::new(),
+                        error: None,
+                        just_opened: true,
+                    });
+                }
+            }
+            AppAction::PermanentDelete => {
+                let side = self.state.active_side;
+                let tab = self.state.pane(side).active_tab();
+                if tab.archive_location.is_none() {
+                    let paths = tab.collect_target_paths();
+                    if !paths.is_empty() {
+                        self.state.modal = Some(ActiveModal::ConfirmPermanentDelete {
+                            pane: side,
+                            tab_id: tab.id,
+                            source_dir: tab.current_path.clone(),
+                            paths,
+                        });
+                    }
+                }
+            }
+            AppAction::ClipboardCopyFiles | AppAction::ClipboardCutFiles => {
+                let is_cut = action == AppAction::ClipboardCutFiles;
+                let paths = self.state.active_pane().active_tab().collect_target_paths();
+                if !paths.is_empty() {
+                    let count = paths.len();
+                    let os_res = platform::write_files_to_os_clipboard(&paths);
+                    let os_change_count = os_res.as_ref().ok().copied().flatten();
+                    self.state.file_clipboard = Some(crate::state::FileClipboardState {
+                        paths,
+                        is_cut,
+                        os_change_count,
+                    });
+                    let verb = if is_cut { "剪切" } else { "复制" };
+                    let suffix = match os_res {
+                        Ok(Some(_)) => "（已同步至系统剪贴板）",
+                        Ok(None) => "（应用内剪贴板）",
+                        Err(_) => "（仅应用内剪贴板）",
+                    };
+                    self.state.status_message = Some(format!("已{verb} {count} 个项目{suffix}"));
+                }
+            }
+            AppAction::ClipboardPasteFiles => {
+                let side = self.state.active_side;
+                let tab = self.state.pane(side).active_tab();
+                if tab.archive_location.is_some() {
+                    self.state.status_message = Some("无法粘贴文件到压缩包内".to_string());
+                } else {
+                    let target_dir = tab.current_path.clone();
+                    let target_tab_id = tab.id;
+                    let current_change_count = platform::os_clipboard_change_count();
+                    let os_paths = platform::read_files_from_os_clipboard();
+                    let (sources, is_move) = resolve_clipboard_paste(
+                        self.state.file_clipboard.as_ref(),
+                        os_paths,
+                        current_change_count,
+                    );
+
+                    if sources.is_empty() {
+                        self.state.status_message = Some("剪贴板中没有可粘贴的文件".to_string());
+                    } else if let Err(msg) = validate_transfer_paths(&sources, &target_dir, false) {
+                        self.state.status_message = Some(msg);
+                    } else {
+                        let source_dir = sources[0]
+                            .parent()
+                            .map(std::path::Path::to_path_buf)
+                            .unwrap_or_else(|| target_dir.clone());
+                        let kind = if is_move {
+                            TaskKind::Move
+                        } else {
+                            TaskKind::Copy
+                        };
+                        let verb = if is_move { "Moving" } else { "Copying" };
+                        let label = format!("{verb} {} item(s)", sources.len());
+                        let (task_id, cancel_flag) = self.state.tasks.insert_new(
+                            kind,
+                            label,
+                            sources.len(),
+                            side,
+                            target_tab_id,
+                            source_dir.clone(),
+                        );
+                        let cmd = if is_move {
+                            IoCommand::MoveEntries {
+                                task_id,
+                                source_pane: side,
+                                source_tab_id: target_tab_id,
+                                source_dir,
+                                sources,
+                                target_dir,
+                                cancel_flag,
+                            }
+                        } else {
+                            IoCommand::CopyEntries {
+                                task_id,
+                                source_pane: side,
+                                source_tab_id: target_tab_id,
+                                source_dir,
+                                sources,
+                                target_dir,
+                                cancel_flag,
+                            }
+                        };
+                        self.worker.send(cmd);
+                    }
+                }
+            }
             AppAction::OpenShortcutsHelp => {
                 self.state.modal = Some(ActiveModal::ShortcutsHelp);
             }
@@ -1269,6 +1618,12 @@ impl FileManagerApp {
             PaneViewAction::GoParent(side) => {
                 self.navigate_parent(side);
             }
+            PaneViewAction::HistoryBack(side) => {
+                self.navigate_history_back(side);
+            }
+            PaneViewAction::HistoryForward(side) => {
+                self.navigate_history_forward(side);
+            }
             PaneViewAction::Refresh(side) => {
                 self.refresh_pane(side);
             }
@@ -1400,6 +1755,38 @@ impl FileManagerApp {
                     }
                 }
             }
+        }
+    }
+
+    fn navigate_history_back(&mut self, side: PaneSide) {
+        let locked = self.state.pane(side).active_tab().lock_mode == TabLockMode::Locked;
+        let target = if locked {
+            self.state.pane(side).active_tab().history.last().cloned()
+        } else {
+            self.state.pane_mut(side).active_tab_mut().pop_history_back()
+        };
+        if let Some(target) = target {
+            self.navigate_to(side, target);
+        }
+    }
+
+    fn navigate_history_forward(&mut self, side: PaneSide) {
+        let locked = self.state.pane(side).active_tab().lock_mode == TabLockMode::Locked;
+        let target = if locked {
+            self.state
+                .pane(side)
+                .active_tab()
+                .forward_history
+                .last()
+                .cloned()
+        } else {
+            self.state
+                .pane_mut(side)
+                .active_tab_mut()
+                .pop_history_forward()
+        };
+        if let Some(target) = target {
+            self.navigate_to(side, target);
         }
     }
 
@@ -2511,6 +2898,91 @@ impl eframe::App for FileManagerApp {
                         *ffmpeg_status = probe_ffmpeg_status(&dir);
                     }
                     self.state.modal = Some(updated);
+                }
+                DialogAction::HotlistNavigate(path) => {
+                    let side = self.state.active_side;
+                    self.navigate_to(side, path);
+                }
+                DialogAction::HotlistAddFavorite(path) => {
+                    let label = path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or_else(|| path.to_string_lossy().into_owned());
+                    if self.state.sidebar.add_favorite(label, path) {
+                        self.mark_state_dirty();
+                        self.state.status_message = Some("已将当前目录加入个人收藏".to_string());
+                    }
+                }
+                DialogAction::CopyTextToClipboard(text) => {
+                    ctx.copy_text(text);
+                    self.state.status_message = Some("路径已复制到剪贴板".to_string());
+                    self.state.modal = Some(modal);
+                }
+                DialogAction::SubmitCreateArchive {
+                    source_pane,
+                    source_tab_id,
+                    sources,
+                    output_path,
+                    format,
+                } => {
+                    let source_dir = output_path
+                        .parent()
+                        .map(std::path::Path::to_path_buf)
+                        .unwrap_or_else(|| PathBuf::from("."));
+                    let label = format!("Compressing {} item(s)", sources.len());
+                    let (task_id, cancel_flag) = self.state.tasks.insert_new(
+                        TaskKind::Archive,
+                        label,
+                        sources.len(),
+                        source_pane,
+                        source_tab_id,
+                        source_dir,
+                    );
+                    self.worker.send(IoCommand::CreateArchive {
+                        task_id,
+                        sources,
+                        output_path,
+                        format,
+                        cancel_flag,
+                    });
+                }
+                DialogAction::SubmitNewFile {
+                    pane,
+                    tab_id,
+                    parent_dir,
+                    name,
+                } => {
+                    self.worker.send(IoCommand::CreateFile {
+                        pane,
+                        tab_id,
+                        parent_dir,
+                        name,
+                    });
+                }
+                DialogAction::SubmitPermanentDelete {
+                    pane,
+                    tab_id,
+                    source_dir,
+                    paths,
+                } => {
+                    let label = format!("Permanently deleting {} item(s)", paths.len());
+                    let (task_id, cancel_flag) = self.state.tasks.insert_new(
+                        TaskKind::Trash,
+                        label,
+                        paths.len(),
+                        pane,
+                        tab_id,
+                        source_dir.clone(),
+                    );
+                    self.worker.send(IoCommand::PermanentDeleteEntries {
+                        task_id,
+                        pane,
+                        tab_id,
+                        source_dir,
+                        paths,
+                        cancel_flag,
+                    });
                 }
             }
         }
