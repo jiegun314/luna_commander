@@ -339,6 +339,15 @@ impl IoWorker {
                                 worker_ctx.request_repaint();
                             }
                         }
+                        IoCommand::LoadAppIcon { path } => {
+                            let tx = worker_event_tx.clone();
+                            let ctx = worker_ctx.clone();
+                            std::thread::spawn(move || {
+                                let icon = platform::extract_app_icon_rgba(&path, 64);
+                                let _ = tx.send(IoEvent::AppIconLoaded { path, icon });
+                                ctx.request_repaint();
+                            });
+                        }
                         IoCommand::InspectProperties {
                             request_id,
                             path,

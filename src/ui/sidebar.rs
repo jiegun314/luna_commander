@@ -250,11 +250,9 @@ pub fn render_sidebar(ui: &mut egui::Ui, state: &mut AppState) -> Vec<SidebarAct
                                 let quick_apps_scope = ui.scope(|ui| {
                                     render_quick_apps_section(
                                         ui,
-                                        &mut state.sidebar.quick_apps_expanded,
-                                        &state.sidebar.quick_apps,
+                                        &mut state.sidebar,
                                         modal_open,
-                                        pal.accent_primary,
-                                        pal.text_secondary,
+                                        &pal,
                                         &mut actions,
                                     );
                                 });
@@ -372,13 +370,16 @@ fn render_section(
 
 fn render_quick_apps_section(
     ui: &mut egui::Ui,
-    expanded: &mut bool,
-    entries: &[SidebarEntry],
+    sidebar: &mut crate::state::SidebarState,
     modal_open: bool,
-    accent: egui::Color32,
-    secondary_text: egui::Color32,
+    pal: &crate::ui::theme::ThemePalette,
     actions: &mut Vec<SidebarAction>,
 ) {
+    let expanded = &mut sidebar.quick_apps_expanded;
+    let entries = &sidebar.quick_apps;
+    let icons = &sidebar.quick_app_icons;
+    let accent = pal.accent_primary;
+    let secondary_text = pal.text_secondary;
     let arrow_icon = if *expanded {
         Icon::ChevronDown
     } else {
@@ -412,12 +413,58 @@ fn render_quick_apps_section(
     for entry in entries {
         ui.horizontal(|ui| {
             ui.add_space(6.0);
-            let job = icon_colored_label_job(Icon::Rocket, 16.5, accent, &entry.label, 14.0);
-            let resp = ui
-                .add_enabled(!modal_open, egui::Button::selectable(false, job))
-                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .on_hover_text(format!("{}\n(点击直接启动应用)", entry.path.display()));
-            if resp.clicked() {
+            let icon_tex = icons.get(&entry.path).and_then(|o| o.as_ref());
+            let resp = if let Some(tex) = icon_tex {
+                let row_w = ui.available_width().max(40.0);
+                let (rect, resp) = ui.allocate_exact_size(
+                    egui::vec2(row_w, 24.0),
+                    if modal_open {
+                        egui::Sense::hover()
+                    } else {
+                        egui::Sense::click()
+                    },
+                );
+                if ui.is_rect_visible(rect) {
+                    if !modal_open && resp.hovered() {
+                        ui.painter().rect_filled(
+                            rect,
+                            egui::CornerRadius::same(4),
+                            pal.ghost_btn_hover_bg,
+                        );
+                    }
+                    let icon_rect = egui::Rect::from_center_size(
+                        egui::pos2(rect.left() + 13.0, rect.center().y),
+                        egui::vec2(17.0, 17.0),
+                    );
+                    egui::Image::new(tex)
+                        .corner_radius(3.0)
+                        .paint_at(ui, icon_rect);
+                    let galley = ui.painter().layout(
+                        entry.label.clone(),
+                        egui::FontId::proportional(14.0),
+                        pal.text_primary,
+                        (rect.width() - 32.0).max(20.0),
+                    );
+                    let text_center_y = if galley.mesh_bounds.is_positive() {
+                        galley.mesh_bounds.center().y
+                    } else {
+                        galley.size().y * 0.5
+                    };
+                    let text_pos = egui::pos2(
+                        rect.left() + 27.0,
+                        rect.center().y - text_center_y,
+                    );
+                    ui.painter().galley(text_pos, galley, pal.text_primary);
+                }
+                resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text(format!("{}\n(点击直接启动应用)", entry.path.display()))
+            } else {
+                let job = icon_colored_label_job(Icon::Rocket, 16.5, accent, &entry.label, 14.0);
+                ui.add_enabled(!modal_open, egui::Button::selectable(false, job))
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text(format!("{}\n(点击直接启动应用)", entry.path.display()))
+            };
+            if !modal_open && resp.clicked() {
                 actions.push(SidebarAction::LaunchQuickApp(entry.path.clone()));
             }
             if !modal_open {

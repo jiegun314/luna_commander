@@ -214,6 +214,9 @@ pub enum IoCommand {
     OpenTerminal {
         path: PathBuf,
     },
+    LoadAppIcon {
+        path: PathBuf,
+    },
     InspectProperties {
         request_id: u64,
         path: PathBuf,
@@ -351,6 +354,10 @@ pub enum IoEvent {
         result: Result<Option<PreparedUpdate>, String>,
     },
     NetworkInfoLoaded(platform::NetworkInfo),
+    AppIconLoaded {
+        path: PathBuf,
+        icon: Option<platform::AppIconRgba>,
+    },
     PropertiesLoaded {
         request_id: u64,
         result: Result<EntryProperties, String>,

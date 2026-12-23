@@ -19,7 +19,7 @@ use persist::{
 };
 use preview::PreviewState;
 use search::SearchState;
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
@@ -262,6 +262,8 @@ pub enum ActiveModal {
 pub struct SidebarState {
     pub sections: SidebarSections,
     pub quick_apps: Vec<SidebarEntry>,
+    pub quick_app_icons: HashMap<PathBuf, Option<egui::TextureHandle>>,
+    pub quick_app_icons_requested: HashSet<PathBuf>,
     pub quick_expanded: bool,
     pub favorites_expanded: bool,
     pub quick_apps_expanded: bool,
@@ -274,6 +276,8 @@ impl Default for SidebarState {
         Self {
             sections: build_sidebar_sections(),
             quick_apps: Vec::new(),
+            quick_app_icons: HashMap::new(),
+            quick_app_icons_requested: HashSet::new(),
             quick_expanded: true,
             favorites_expanded: true,
             quick_apps_expanded: true,
@@ -302,7 +306,13 @@ impl SidebarState {
     pub fn remove_quick_app(&mut self, path: &Path) -> bool {
         let before = self.quick_apps.len();
         self.quick_apps.retain(|e| e.path != path);
-        self.quick_apps.len() != before
+        if self.quick_apps.len() != before {
+            self.quick_app_icons.remove(path);
+            self.quick_app_icons_requested.remove(path);
+            true
+        } else {
+            false
+        }
     }
     /// Adds a folder to `favorites` if not already present. Returns `true` if inserted.
     pub fn add_favorite(&mut self, label: String, path: PathBuf) -> bool {

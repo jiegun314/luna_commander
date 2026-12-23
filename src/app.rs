@@ -115,7 +115,7 @@ impl FileManagerApp {
         }
     }
 
-    fn drain_worker_events(&mut self) {
+    fn drain_worker_events(&mut self, ctx: &egui::Context) {
         while let Some(event) = self.worker.try_recv() {
             match event {
                 IoEvent::DirLoaded {
@@ -334,6 +334,22 @@ impl FileManagerApp {
                 }
                 IoEvent::NetworkInfoLoaded(info) => {
                     self.state.network_info = Some(info);
+                }
+                IoEvent::AppIconLoaded { path, icon } => {
+                    if let Some(rgba) = icon {
+                        let color_img = egui::ColorImage::from_rgba_unmultiplied(
+                            [rgba.width, rgba.height],
+                            &rgba.rgba,
+                        );
+                        let tex = ctx.load_texture(
+                            format!("quick_app_icon:{}", path.display()),
+                            color_img,
+                            egui::TextureOptions::LINEAR,
+                        );
+                        self.state.sidebar.quick_app_icons.insert(path, Some(tex));
+                    } else {
+                        self.state.sidebar.quick_app_icons.insert(path, None);
+                    }
                 }
                 IoEvent::PropertiesLoaded { request_id, result } => {
                     if let Some(ActiveModal::Properties {
@@ -1394,6 +1410,24 @@ impl FileManagerApp {
         }
     }
 
+    fn sync_quick_app_icons(&mut self) {
+        let missing: Vec<PathBuf> = self
+            .state
+            .sidebar
+            .quick_apps
+            .iter()
+            .filter(|e| !self.state.sidebar.quick_app_icons_requested.contains(&e.path))
+            .map(|e| e.path.clone())
+            .collect();
+        for path in missing {
+            self.state
+                .sidebar
+                .quick_app_icons_requested
+                .insert(path.clone());
+            self.worker.send(IoCommand::LoadAppIcon { path });
+        }
+    }
+
     fn sync_preview_cursor(&mut self) {
         if !self.state.preview.is_open {
             return;
@@ -2019,11 +2053,12 @@ impl eframe::App for FileManagerApp {
         }
         let size = ctx.content_rect().size();
         self.state.sync_window_size(size.x, size.y);
-        self.drain_worker_events();
+        self.drain_worker_events(ctx);
         if let Some(prepared) = self.state.pending_immediate_restart.take() {
             self.restart_and_install_update(prepared, ctx);
         }
         self.sync_watched_dirs();
+        self.sync_quick_app_icons();
         self.sync_preview_cursor();
         self.flush_debounced_save();
     }

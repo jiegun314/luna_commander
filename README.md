@@ -118,6 +118,13 @@ Prebuilt **macOS (`.app`)** and **Windows (`x86_64`)** archives are built automa
 
 ## Changelog
 
+### v0.1.15
+- **Added**:
+  - **Native Application Icons in Quick Launch (`应用直达`)**: Extracts real OS icons asynchronously in the background worker (`NSWorkspace::iconForFile:` → `NSBitmapImageRep` PNG on **macOS**; `SHGetFileInfoW` / `GetIconInfo` / `GetDIBits` with legacy mask alpha fallback & handle cleanup on **Windows**), caches `egui::TextureHandle` entries in `SidebarState`, and gracefully falls back to `Icon::Rocket` while loading or on unsupported platforms.
+  - **Left Navigation Tabs in Preview & Media Settings**: Redesigned `ActiveModal::PreviewSettings` with a fixed-width left tab sidebar (`图片与 EXIF`, `Markdown`, `音频与封面`, `视频预览`) featuring Lucide icons, green/muted module-enabled status dots, and a fixed-height right content panel with zero hover/tab jitter.
+- **Fixed**:
+  - Optically centered icons and labels vertically using `mesh_bounds.center().y` in both the Preview & Media Settings left navigation tabs and Quick Launch native-icon rows.
+
 ### v0.1.14
 - **Added**:
   - **Directory History Back/Forward & Hotlist**: Per-tab `forward_history` stack with path-bar Back/Forward buttons (`Alt+Left` / `Alt+Right`) and `Cmd/Ctrl+D` Hotlist modal combining favorites, quick-access locations, and recent history (with one-click add-to-favorites).

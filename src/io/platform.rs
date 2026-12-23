@@ -1104,6 +1104,429 @@ pub fn read_files_from_os_clipboard() -> Vec<PathBuf> {
     }
 }
 
+/// Decoded RGBA bitmap for a native application/file icon.
+#[derive(Debug, Clone)]
+pub struct AppIconRgba {
+    pub width: usize,
+    pub height: usize,
+    pub rgba: Vec<u8>,
+}
+
+/// Extracts the OS-native icon for `path` (e.g., macOS `.app` bundle icon via `NSWorkspace`)
+/// scaled to `target_px × target_px` as unpremultiplied RGBA bytes.
+/// Intended to be called on a background worker thread.
+pub fn extract_app_icon_rgba(path: &Path, target_px: u32) -> Option<AppIconRgba> {
+    if target_px == 0 || !path.exists() {
+        return None;
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        use objc2::encode::{Encode, Encoding, RefEncode};
+        use objc2::rc::autoreleasepool;
+        use objc2::runtime::AnyObject;
+        use objc2::{class, msg_send};
+        use objc2_foundation::NSString;
+
+        #[repr(C)]
+        #[derive(Clone, Copy)]
+        struct NSPoint {
+            x: f64,
+            y: f64,
+        }
+        #[repr(C)]
+        #[derive(Clone, Copy)]
+        struct NSSize {
+            width: f64,
+            height: f64,
+        }
+        #[repr(C)]
+        #[derive(Clone, Copy)]
+        struct NSRect {
+            origin: NSPoint,
+            size: NSSize,
+        }
+
+        unsafe impl Encode for NSPoint {
+            const ENCODING: Encoding = Encoding::Struct("CGPoint", &[f64::ENCODING, f64::ENCODING]);
+        }
+        unsafe impl RefEncode for NSPoint {
+            const ENCODING_REF: Encoding = Encoding::Pointer(&Self::ENCODING);
+        }
+        unsafe impl Encode for NSSize {
+            const ENCODING: Encoding = Encoding::Struct("CGSize", &[f64::ENCODING, f64::ENCODING]);
+        }
+        unsafe impl RefEncode for NSSize {
+            const ENCODING_REF: Encoding = Encoding::Pointer(&Self::ENCODING);
+        }
+        unsafe impl Encode for NSRect {
+            const ENCODING: Encoding =
+                Encoding::Struct("CGRect", &[NSPoint::ENCODING, NSSize::ENCODING]);
+        }
+        unsafe impl RefEncode for NSRect {
+            const ENCODING_REF: Encoding = Encoding::Pointer(&Self::ENCODING);
+        }
+
+        const NS_COMPOSITE_COPY: usize = 1;
+        const NS_BITMAP_IMAGE_FILE_TYPE_PNG: usize = 4;
+
+        let png_bytes: Option<Vec<u8>> = autoreleasepool(|_| unsafe {
+            let ws: *mut AnyObject = msg_send![class!(NSWorkspace), sharedWorkspace];
+            if ws.is_null() {
+                return None;
+            }
+            let ns_path = NSString::from_str(&path.to_string_lossy());
+            let image: *mut AnyObject = msg_send![ws, iconForFile: &*ns_path];
+            if image.is_null() {
+                return None;
+            }
+
+            let size = target_px as isize;
+            let color_space = NSString::from_str("NSCalibratedRGBColorSpace");
+            let rep_alloc: *mut AnyObject = msg_send![class!(NSBitmapImageRep), alloc];
+            let null_planes: *mut *mut u8 = std::ptr::null_mut();
+            let rep: *mut AnyObject = msg_send![
+                rep_alloc,
+                initWithBitmapDataPlanes: null_planes,
+                pixelsWide: size,
+                pixelsHigh: size,
+                bitsPerSample: 8isize,
+                samplesPerPixel: 4isize,
+                hasAlpha: true,
+                isPlanar: false,
+                colorSpaceName: &*color_space,
+                bytesPerRow: 0isize,
+                bitsPerPixel: 0isize
+            ];
+            if rep.is_null() {
+                return None;
+            }
+
+            let rep_size = NSSize {
+                width: target_px as f64,
+                height: target_px as f64,
+            };
+            let _: () = msg_send![rep, setSize: rep_size];
+
+            let prev_ctx: *mut AnyObject = msg_send![class!(NSGraphicsContext), currentContext];
+            let gfx_ctx: *mut AnyObject =
+                msg_send![class!(NSGraphicsContext), graphicsContextWithBitmapImageRep: rep];
+            if gfx_ctx.is_null() {
+                let _: () = msg_send![rep, release];
+                return None;
+            }
+            let _: () = msg_send![class!(NSGraphicsContext), saveGraphicsState];
+            let _: () = msg_send![class!(NSGraphicsContext), setCurrentContext: gfx_ctx];
+
+            let dst_rect = NSRect {
+                origin: NSPoint { x: 0.0, y: 0.0 },
+                size: rep_size,
+            };
+            let zero_rect = NSRect {
+                origin: NSPoint { x: 0.0, y: 0.0 },
+                size: NSSize {
+                    width: 0.0,
+                    height: 0.0,
+                },
+            };
+            let _: () = msg_send![
+                image,
+                drawInRect: dst_rect,
+                fromRect: zero_rect,
+                operation: NS_COMPOSITE_COPY,
+                fraction: 1.0f64
+            ];
+
+            let _: () = msg_send![gfx_ctx, flushGraphics];
+            let _: () = msg_send![class!(NSGraphicsContext), setCurrentContext: prev_ctx];
+            let _: () = msg_send![class!(NSGraphicsContext), restoreGraphicsState];
+
+            let empty_dict: *mut AnyObject = msg_send![class!(NSDictionary), dictionary];
+            let data: *mut AnyObject = msg_send![
+                rep,
+                representationUsingType: NS_BITMAP_IMAGE_FILE_TYPE_PNG,
+                properties: empty_dict
+            ];
+            let result = if data.is_null() {
+                None
+            } else {
+                let len: usize = msg_send![data, length];
+                let ptr: *const std::ffi::c_void = msg_send![data, bytes];
+                if ptr.is_null() || len == 0 {
+                    None
+                } else {
+                    Some(std::slice::from_raw_parts(ptr.cast::<u8>(), len).to_vec())
+                }
+            };
+            let _: () = msg_send![rep, release];
+            result
+        });
+
+        let bytes = png_bytes?;
+        let decoded = image::load_from_memory(&bytes).ok()?.to_rgba8();
+        let (w, h) = (decoded.width() as usize, decoded.height() as usize);
+        if w == 0 || h == 0 {
+            return None;
+        }
+        Some(AppIconRgba {
+            width: w,
+            height: h,
+            rgba: decoded.into_raw(),
+        })
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::ffi::c_void;
+        use std::mem::{size_of, zeroed};
+        use std::os::windows::ffi::OsStrExt;
+
+        const SHGFI_ICON: u32 = 0x0000_0100;
+        const SHGFI_LARGEICON: u32 = 0x0000_0000;
+        const DIB_RGB_COLORS: u32 = 0;
+        const BI_RGB: u32 = 0;
+        const MAX_PATH: usize = 260;
+
+        #[repr(C)]
+        struct SHFILEINFOW {
+            h_icon: *mut c_void,
+            i_icon: i32,
+            dw_attributes: u32,
+            sz_display_name: [u16; MAX_PATH],
+            sz_type_name: [u16; 80],
+        }
+
+        #[repr(C)]
+        struct ICONINFO {
+            f_icon: i32,
+            x_hotspot: u32,
+            y_hotspot: u32,
+            hbm_mask: *mut c_void,
+            hbm_color: *mut c_void,
+        }
+
+        #[repr(C)]
+        struct BITMAP {
+            bm_type: i32,
+            bm_width: i32,
+            bm_height: i32,
+            bm_width_bytes: i32,
+            bm_planes: u16,
+            bm_bits_pixel: u16,
+            bm_bits: *mut c_void,
+        }
+
+        #[repr(C)]
+        struct BITMAPINFOHEADER {
+            bi_size: u32,
+            bi_width: i32,
+            bi_height: i32,
+            bi_planes: u16,
+            bi_bit_count: u16,
+            bi_compression: u32,
+            bi_size_image: u32,
+            bi_x_pels_per_meter: i32,
+            bi_y_pels_per_meter: i32,
+            bi_clr_used: u32,
+            bi_clr_important: u32,
+        }
+
+        #[repr(C)]
+        struct RGBQUAD {
+            rgb_blue: u8,
+            rgb_green: u8,
+            rgb_red: u8,
+            rgb_reserved: u8,
+        }
+
+        #[repr(C)]
+        struct BITMAPINFO {
+            bmi_header: BITMAPINFOHEADER,
+            bmi_colors: [RGBQUAD; 1],
+        }
+
+        #[link(name = "shell32")]
+        unsafe extern "system" {
+            fn SHGetFileInfoW(
+                psz_path: *const u16,
+                dw_file_attributes: u32,
+                psfi: *mut SHFILEINFOW,
+                cb_file_info: u32,
+                u_flags: u32,
+            ) -> usize;
+        }
+
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn GetIconInfo(h_icon: *mut c_void, piconinfo: *mut ICONINFO) -> i32;
+            fn DestroyIcon(h_icon: *mut c_void) -> i32;
+            fn GetDC(h_wnd: *mut c_void) -> *mut c_void;
+            fn ReleaseDC(h_wnd: *mut c_void, h_dc: *mut c_void) -> i32;
+        }
+
+        #[link(name = "gdi32")]
+        unsafe extern "system" {
+            fn GetObjectW(h: *mut c_void, c: i32, pv: *mut c_void) -> i32;
+            fn DeleteObject(ho: *mut c_void) -> i32;
+            fn GetDIBits(
+                hdc: *mut c_void,
+                hbm: *mut c_void,
+                start: u32,
+                c_lines: u32,
+                lpv_bits: *mut c_void,
+                lpbmi: *mut BITMAPINFO,
+                usage: u32,
+            ) -> i32;
+        }
+
+        let wide: Vec<u16> = path
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+
+        let (src_w, src_h, mut rgba) = unsafe {
+            let mut shfi: SHFILEINFOW = zeroed();
+            let res = SHGetFileInfoW(
+                wide.as_ptr(),
+                0,
+                &mut shfi,
+                size_of::<SHFILEINFOW>() as u32,
+                SHGFI_ICON | SHGFI_LARGEICON,
+            );
+            if res == 0 || shfi.h_icon.is_null() {
+                return None;
+            }
+            let h_icon = shfi.h_icon;
+
+            let mut icon_info: ICONINFO = zeroed();
+            if GetIconInfo(h_icon, &mut icon_info) == 0 {
+                DestroyIcon(h_icon);
+                return None;
+            }
+
+            let extracted = if icon_info.hbm_color.is_null() {
+                None
+            } else {
+                let mut bmp: BITMAP = zeroed();
+                let got_obj = GetObjectW(
+                    icon_info.hbm_color,
+                    size_of::<BITMAP>() as i32,
+                    (&mut bmp as *mut BITMAP).cast::<c_void>(),
+                );
+                if got_obj == 0 || bmp.bm_width <= 0 || bmp.bm_height <= 0 {
+                    None
+                } else {
+                    let w = bmp.bm_width as usize;
+                    let h = bmp.bm_height as usize;
+                    let hdc = GetDC(std::ptr::null_mut());
+                    if hdc.is_null() {
+                        None
+                    } else {
+                        let mut bmi: BITMAPINFO = zeroed();
+                        bmi.bmi_header.bi_size = size_of::<BITMAPINFOHEADER>() as u32;
+                        bmi.bmi_header.bi_width = w as i32;
+                        // Negative height requests a top-down DIB.
+                        bmi.bmi_header.bi_height = -(h as i32);
+                        bmi.bmi_header.bi_planes = 1;
+                        bmi.bmi_header.bi_bit_count = 32;
+                        bmi.bmi_header.bi_compression = BI_RGB;
+
+                        let mut buf = vec![0u8; w.saturating_mul(h).saturating_mul(4)];
+                        let lines = GetDIBits(
+                            hdc,
+                            icon_info.hbm_color,
+                            0,
+                            h as u32,
+                            buf.as_mut_ptr().cast::<c_void>(),
+                            &mut bmi,
+                            DIB_RGB_COLORS,
+                        );
+                        if lines > 0 {
+                            let mut any_alpha = false;
+                            for px in buf.chunks_exact_mut(4) {
+                                px.swap(0, 2); // BGRA -> RGBA
+                                if px[3] != 0 {
+                                    any_alpha = true;
+                                }
+                            }
+                            // Legacy icons store transparency solely in `hbm_mask`.
+                            if !any_alpha && !icon_info.hbm_mask.is_null() {
+                                let mut mask_buf = vec![0u8; w.saturating_mul(h).saturating_mul(4)];
+                                let mask_lines = GetDIBits(
+                                    hdc,
+                                    icon_info.hbm_mask,
+                                    0,
+                                    h as u32,
+                                    mask_buf.as_mut_ptr().cast::<c_void>(),
+                                    &mut bmi,
+                                    DIB_RGB_COLORS,
+                                );
+                                if mask_lines > 0 {
+                                    for (px, mpx) in
+                                        buf.chunks_exact_mut(4).zip(mask_buf.chunks_exact(4))
+                                    {
+                                        // White mask bit means transparent; black means opaque.
+                                        px[3] = if mpx[0] == 0 && mpx[1] == 0 && mpx[2] == 0 {
+                                            255
+                                        } else {
+                                            0
+                                        };
+                                    }
+                                }
+                            }
+                            ReleaseDC(std::ptr::null_mut(), hdc);
+                            Some((w as u32, h as u32, buf))
+                        } else {
+                            ReleaseDC(std::ptr::null_mut(), hdc);
+                            None
+                        }
+                    }
+                }
+            };
+
+            if !icon_info.hbm_color.is_null() {
+                DeleteObject(icon_info.hbm_color);
+            }
+            if !icon_info.hbm_mask.is_null() {
+                DeleteObject(icon_info.hbm_mask);
+            }
+            DestroyIcon(h_icon);
+            extracted?
+        };
+
+        if src_w != target_px || src_h != target_px {
+            if let Some(img) = image::RgbaImage::from_raw(src_w, src_h, rgba) {
+                let resized = image::imageops::resize(
+                    &img,
+                    target_px,
+                    target_px,
+                    image::imageops::FilterType::Lanczos3,
+                );
+                rgba = resized.into_raw();
+                return Some(AppIconRgba {
+                    width: target_px as usize,
+                    height: target_px as usize,
+                    rgba,
+                });
+            }
+            return None;
+        }
+
+        Some(AppIconRgba {
+            width: src_w as usize,
+            height: src_h as usize,
+            rgba,
+        })
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let _ = (path, target_px);
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
@@ -1167,5 +1590,31 @@ mod tests {
         assert_eq!(win.subnet_mask, "255.255.0.0");
         assert_eq!(win.gateway, "172.16.0.1");
         assert_eq!(win.dns, "172.16.0.1, 1.1.1.1");
+    }
+
+    #[test]
+    fn extract_app_icon_rgba_handles_missing_and_real_macos_app() {
+        let missing = std::path::Path::new("/nonexistent/does_not_exist_12345.app");
+        assert!(super::extract_app_icon_rgba(missing, 64).is_none());
+
+        #[cfg(target_os = "macos")]
+        {
+            let candidates = [
+                "/System/Applications/Calculator.app",
+                "/System/Library/CoreServices/Finder.app",
+            ];
+            if let Some(app_path) = candidates
+                .iter()
+                .map(std::path::Path::new)
+                .find(|p| p.exists())
+            {
+                let icon = super::extract_app_icon_rgba(app_path, 64)
+                    .expect("expected native icon for macOS system app");
+                assert_eq!(icon.width, 64);
+                assert_eq!(icon.height, 64);
+                assert_eq!(icon.rgba.len(), 64 * 64 * 4);
+                assert!(icon.rgba.chunks(4).any(|px| px[3] > 0));
+            }
+        }
     }
 }
