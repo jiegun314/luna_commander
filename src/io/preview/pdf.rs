@@ -291,6 +291,37 @@ mod macos {
 use macos::load_pdf_preview_macos;
 
 #[cfg(not(target_os = "macos"))]
+struct PdfStageTempDir(std::path::PathBuf);
+
+#[cfg(not(target_os = "macos"))]
+impl PdfStageTempDir {
+    fn create() -> std::io::Result<Self> {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!(
+            "luna_pdf_stage_{}_{}",
+            std::process::id(),
+            nanos
+        ));
+        std::fs::create_dir_all(&dir)?;
+        Ok(Self(dir))
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+impl Drop for PdfStageTempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
 fn load_pdf_preview_fallback(
     path: &Path,
     file_size: u64,
@@ -306,7 +337,7 @@ fn load_pdf_preview_fallback(
         requested_page
     };
 
-    let Ok(tmp_dir) = tempfile::TempDir::new() else {
+    let Ok(tmp_dir) = PdfStageTempDir::create() else {
         return PreviewContent::Pdf {
             file_size,
             page: target_page,
