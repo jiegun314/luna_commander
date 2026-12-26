@@ -14,7 +14,7 @@ pub mod theme;
 /// Creates a single-line `TextEdit` with vertically centered text and symmetric padding.
 pub fn centered_singleline<'t>(text: &'t mut dyn egui::TextBuffer) -> egui::TextEdit<'t> {
     egui::TextEdit::singleline(text)
-        .vertical_align(egui::Align::Center)
+        .align(egui::Align2::LEFT_CENTER)
         .margin(egui::Margin::symmetric(8, 5))
 }
 

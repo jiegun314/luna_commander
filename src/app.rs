@@ -2257,7 +2257,7 @@ impl eframe::App for FileManagerApp {
                 if let Some(pos) = pointer_pos {
                     let painter = ctx.layer_painter(egui::LayerId::new(
                         egui::Order::Tooltip,
-                        egui::Id::new("luna_archive_preview_drag_overlay"),
+                        egui::Id::unique("luna_archive_preview_drag_overlay"),
                     ));
                     let pal = crate::ui::theme::palette_with_accent(
                         self.state.preferences.theme_mode,
@@ -2287,7 +2287,7 @@ impl eframe::App for FileManagerApp {
                 self.state.preview.archive_drag = None;
                 let last_pane_rects = ctx
                     .data(|d| {
-                        d.get_temp::<(egui::Rect, egui::Rect)>(egui::Id::new(
+                        d.get_temp::<(egui::Rect, egui::Rect)>(egui::Id::unique(
                             "luna_last_pane_rects",
                         ))
                     })
@@ -2611,7 +2611,7 @@ impl eframe::App for FileManagerApp {
                     right_pane_rect = right_resp.response.rect;
                     ctx.data_mut(|d| {
                         d.insert_temp(
-                            egui::Id::new("luna_last_pane_rects"),
+                            egui::Id::unique("luna_last_pane_rects"),
                             (left_pane_rect, right_pane_rect),
                         );
                     });
@@ -2659,7 +2659,7 @@ impl eframe::App for FileManagerApp {
                 );
                 let painter = ctx.layer_painter(egui::LayerId::new(
                     egui::Order::Foreground,
-                    egui::Id::new("luna_external_drop_highlight"),
+                    egui::Id::unique("luna_external_drop_highlight"),
                 ));
                 painter.rect_filled(
                     target_rect,

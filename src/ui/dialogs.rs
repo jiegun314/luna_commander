@@ -86,7 +86,7 @@ pub fn load_app_icon_data() -> Option<egui::IconData> {
 }
 
 fn about_icon_texture(ctx: &egui::Context) -> Option<egui::TextureHandle> {
-    let key = egui::Id::new("luna_about_app_icon_tex");
+    let key = egui::Id::unique("luna_about_app_icon_tex");
     if let Some(cached) = ctx.data(|d| d.get_temp::<Option<egui::TextureHandle>>(key)) {
         return cached;
     }
@@ -1123,13 +1123,13 @@ pub fn render_modal(
                 ui.add_space(6.0);
 
                 let rows = [
-                    ("语言与构建", "Pure Rust (2024 Edition) · Cargo"),
-                    ("UI 与渲染", "egui 0.36 · eframe 0.36 · egui_extras 0.36"),
-                    ("图标与字体", "lucide-icons 1.87 · Sarasa SC (Ui / Gothic)"),
+                    ("语言与构建", "Rust 1.101 (2024 Edition) · Cargo"),
+                    ("UI 与渲染", "egui 0.38 · eframe 0.38 · egui_extras 0.38"),
+                    ("图标与字体", "lucide-icons 1.96 · Sarasa SC (Ui / Gothic)"),
                     ("异步通信", "crossbeam-channel 0.5（后台 I/O 线程解耦）"),
-                    ("系统与监听", "notify 8 · trash 5 · directories 6"),
-                    ("媒体与文档", "image 0.25 · kamadak-exif 0.6 · lofty 0.26 · egui_commonmark 0.25"),
-                    ("归档处理", "zip 9.9 · flate2 1.1 · tar 0.4"),
+                    ("系统与监听", "notify 8.2 · trash 5.4 · directories 6"),
+                    ("媒体与文档", "image 0.25 · kamadak-exif 0.6 · lofty 0.26 · egui_commonmark 0.27 · PDF"),
+                    ("归档处理", "zip 9.9 · flate2 1.1 · tar 0.4 · 7z (bsdtar)"),
                     ("状态持久化", "serde 1.0 · serde_json 1.0"),
                 ];
                 render_bordered_two_col_table(
@@ -1429,7 +1429,7 @@ pub fn render_modal(
                 ui.add_space(12.0);
                 let mut recheck_ffmpeg = false;
                 let modal_inner_w = ui.available_width();
-                let tab_state_id = egui::Id::new("preview_settings_active_tab");
+                let tab_state_id = egui::Id::unique("preview_settings_active_tab");
                 let mut active_tab: usize =
                     ctx.data(|d| d.get_temp::<usize>(tab_state_id)).unwrap_or(0);
                 if active_tab >= 6 {
@@ -2385,7 +2385,7 @@ fn show_macos_modal(
     add_contents: impl FnOnce(&mut egui::Ui),
 ) {
     let screen_rect = ctx.content_rect();
-    egui::Area::new(egui::Id::new("luna_modal_backdrop"))
+    egui::Area::new(egui::Id::unique("luna_modal_backdrop"))
         .order(egui::Order::Middle)
         .fixed_pos(screen_rect.min)
         .show(ctx, |ui| {
@@ -2402,7 +2402,7 @@ fn show_macos_modal(
         .shadow(style.card_shadow);
 
     egui::Window::new("luna_modal")
-        .id(egui::Id::new("luna_active_modal_window"))
+        .id(egui::Id::unique("luna_active_modal_window"))
         .order(egui::Order::Foreground)
         .title_bar(false)
         .collapsible(false)
@@ -2705,10 +2705,10 @@ mod tests {
     fn decode_app_icon_bytes_succeeds_for_bundled_jpeg() {
         let color_img =
             decode_app_icon_color_image(APP_ICON_BYTES).expect("bundled app icon should decode");
-        assert!(color_img.size[0] > 0 && color_img.size[1] > 0);
+        assert!(color_img.resolution()[0] > 0 && color_img.resolution()[1] > 0);
         assert_eq!(
-            color_img.pixels.len(),
-            color_img.size[0] * color_img.size[1]
+            color_img.pixels().len(),
+            color_img.resolution()[0] * color_img.resolution()[1]
         );
     }
 
@@ -2767,7 +2767,7 @@ mod tests {
             });
             out.textures_delta.clear();
             let win_rect = ctx.memory(|m| {
-                m.area_rect(egui::Id::new("luna_active_modal_window"))
+                m.area_rect(egui::Id::unique("luna_active_modal_window"))
             });
             if let Some(r) = win_rect {
                 // Cancel button sits left of the destructive button (~166px from right edge).
@@ -2831,7 +2831,7 @@ mod tests {
             });
             out.textures_delta.clear();
 
-            if let Some(r) = ctx.memory(|m| m.area_rect(egui::Id::new("luna_active_modal_window")))
+            if let Some(r) = ctx.memory(|m| m.area_rect(egui::Id::unique("luna_active_modal_window")))
             {
                 rects.push((frame, r.min.x, r.max.x, r.width(), r.height()));
             }

@@ -280,6 +280,7 @@ mod tests {
             let events = pointer
                 .map(|p| vec![egui::Event::PointerMoved(p)])
                 .unwrap_or_default();
+            let mut bar_rect = egui::Rect::NOTHING;
             let mut out = ctx.run_ui(
                 egui::RawInput {
                     screen_rect: Some(screen),
@@ -289,6 +290,12 @@ mod tests {
                 },
                 |ui| {
                     let _ = render_function_key_bar(ui, &state, false);
+                    bar_rect = egui::containers::panel::PanelState::load(
+                        ui,
+                        ui.scope_id().with("function_key_bar"),
+                    )
+                    .map(|s| s.outer_rect)
+                    .unwrap_or(egui::Rect::NOTHING);
                     egui::CentralPanel::default().show(ui, |ui| {
                         ui.label("panes");
                     });
@@ -296,18 +303,15 @@ mod tests {
             );
             out.textures_delta.clear();
 
-            let rect = egui::containers::panel::PanelState::load(
-                &ctx,
-                egui::Id::new("function_key_bar"),
-            )
-            .expect("function_key_bar PanelState")
-            .outer_rect;
+            assert!(bar_rect.is_positive(), "function_key_bar PanelState");
+            let rect = bar_rect;
             bar_heights.push(rect.height());
             delete_pos = egui::pos2(rect.right() - 80.0, rect.center().y);
         }
 
         // Also hover at the exact computed center of the delete button.
         for frame_idx in 4..6 {
+            let mut bar_rect = egui::Rect::NOTHING;
             let mut out = ctx.run_ui(
                 egui::RawInput {
                     screen_rect: Some(screen),
@@ -317,19 +321,20 @@ mod tests {
                 },
                 |ui| {
                     let _ = render_function_key_bar(ui, &state, false);
+                    bar_rect = egui::containers::panel::PanelState::load(
+                        ui,
+                        ui.scope_id().with("function_key_bar"),
+                    )
+                    .map(|s| s.outer_rect)
+                    .unwrap_or(egui::Rect::NOTHING);
                     egui::CentralPanel::default().show(ui, |ui| {
                         ui.label("panes");
                     });
                 },
             );
             out.textures_delta.clear();
-            let rect = egui::containers::panel::PanelState::load(
-                &ctx,
-                egui::Id::new("function_key_bar"),
-            )
-            .expect("function_key_bar PanelState")
-            .outer_rect;
-            bar_heights.push(rect.height());
+            assert!(bar_rect.is_positive(), "function_key_bar PanelState");
+            bar_heights.push(bar_rect.height());
         }
 
         let first = bar_heights[0];

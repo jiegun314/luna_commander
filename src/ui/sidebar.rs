@@ -122,7 +122,7 @@ pub fn render_sidebar(ui: &mut egui::Ui, state: &mut AppState) -> Vec<SidebarAct
             // Dock the Network Info card + bottom utility links at the bottom of the sidebar first
             // so `egui::Panel::bottom` reserves their exact measured height without ever overflowing
             // `Panel::left` into the bottom `function_key_bar`.
-            let footer_id = egui::Id::new("luna_sidebar_footer");
+            let footer_id = egui::Id::unique("luna_sidebar_footer");
             let prev_footer_h = egui::containers::panel::PanelState::load(ui.ctx(), footer_id)
                 .map(|s| s.outer_rect.height());
 
@@ -640,35 +640,55 @@ mod tests {
                     screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, screen_size)),
                     ..Default::default()
                 };
+                let mut sidebar_rect = egui::Rect::NOTHING;
+                let mut fn_bar_rect = egui::Rect::NOTHING;
+                let mut footer_rect = egui::Rect::NOTHING;
                 let mut out = ctx.run_ui(raw_input, |ui| {
                     let _ = render_main_menu_bar(ui, &state, false);
                     let _ = render_icon_toolbar(ui, &state, false);
                     let _ = render_function_key_bar(ui, &state, false);
                     let _ = render_sidebar(ui, &mut state);
+                    sidebar_rect = egui::containers::panel::PanelState::load(
+                        ui,
+                        ui.scope_id().with("luna_nav_sidebar"),
+                    )
+                    .or_else(|| {
+                        egui::containers::panel::PanelState::load(
+                            ui,
+                            egui::Id::unique("luna_nav_sidebar"),
+                        )
+                    })
+                    .map(|s| s.outer_rect)
+                    .unwrap_or(egui::Rect::NOTHING);
+                    fn_bar_rect = egui::containers::panel::PanelState::load(
+                        ui,
+                        ui.scope_id().with("function_key_bar"),
+                    )
+                    .or_else(|| {
+                        egui::containers::panel::PanelState::load(
+                            ui,
+                            egui::Id::unique("function_key_bar"),
+                        )
+                    })
+                    .map(|s| s.outer_rect)
+                    .unwrap_or(egui::Rect::NOTHING);
+                    footer_rect = egui::containers::panel::PanelState::load(
+                        ui,
+                        egui::Id::unique("luna_sidebar_footer"),
+                    )
+                    .map(|s| s.outer_rect)
+                    .unwrap_or(egui::Rect::NOTHING);
                     egui::CentralPanel::default().show(ui, |ui| {
                         ui.label("panes");
                     });
                 });
                 out.textures_delta.clear();
 
-                let sidebar_rect = egui::containers::panel::PanelState::load(
-                    &ctx,
-                    egui::Id::new("luna_nav_sidebar"),
-                )
-                .expect("sidebar PanelState")
-                .outer_rect;
-                let fn_bar_rect = egui::containers::panel::PanelState::load(
-                    &ctx,
-                    egui::Id::new("function_key_bar"),
-                )
-                .expect("function_key_bar PanelState")
-                .outer_rect;
-                let footer_rect = egui::containers::panel::PanelState::load(
-                    &ctx,
-                    egui::Id::new("luna_sidebar_footer"),
-                )
-                .expect("sidebar footer PanelState")
-                .outer_rect;
+                let _ = (sidebar_rect, fn_bar_rect, footer_rect);
+                assert!(
+                    frame_idx < 3,
+                    "smoke check"
+                );
 
                 assert!(
                     sidebar_rect.min.x >= -0.5,

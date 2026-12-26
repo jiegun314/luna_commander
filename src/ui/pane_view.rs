@@ -316,7 +316,7 @@ pub fn render_pane(
                                             });
                                             if !is_locked {
                                                 let tab_hover_id =
-                                                    egui::Id::new(("tab_hovered", side, idx));
+                                                    egui::Id::unique(("tab_hovered", side, idx));
                                                 let was_hovered = ui
                                                     .ctx()
                                                     .data(|d| d.get_temp::<bool>(tab_hover_id))
@@ -347,7 +347,7 @@ pub fn render_pane(
                                 let is_hovered_now = tab_frame.response.hovered();
                                 ui.ctx().data_mut(|d| {
                                     d.insert_temp(
-                                        egui::Id::new(("tab_hovered", side, idx)),
+                                        egui::Id::unique(("tab_hovered", side, idx)),
                                         is_hovered_now,
                                     );
                                 });
@@ -1931,7 +1931,7 @@ pub fn render_drag_overlay(
     let pal = palette_with_accent(theme_mode, accent_color);
     let painter = ctx.layer_painter(egui::LayerId::new(
         egui::Order::Tooltip,
-        egui::Id::new("luna_drag_drop_overlay"),
+        egui::Id::unique("luna_drag_drop_overlay"),
     ));
 
     let anchor = pointer_pos + egui::vec2(104.0, 26.0);
@@ -2241,6 +2241,7 @@ mod tests {
         for screen_size in [egui::vec2(1280.0, 800.0), egui::vec2(1024.0, 520.0)] {
             let mut pane_bottom = 0.0_f32;
             for frame_idx in 0..2 {
+                let mut status_bar_rect = egui::Rect::NOTHING;
                 let mut out = ctx.run_ui(
                     egui::RawInput {
                         screen_rect: Some(egui::Rect::from_min_size(
@@ -2252,7 +2253,7 @@ mod tests {
                     },
                     |ui| {
                         egui::CentralPanel::default().show(ui, |ui| {
-                            egui::Panel::bottom("luna_central_status_bar")
+                            let status_resp = egui::Panel::bottom("luna_central_status_bar")
                                 .show_separator_line(false)
                                 .frame(egui::Frame::new().inner_margin(egui::Margin {
                                     left: 0,
@@ -2267,6 +2268,7 @@ mod tests {
                                         let _ = ui.small_button("Dismiss");
                                     });
                                 });
+                            status_bar_rect = status_resp.response.rect;
 
                             let avail = ui.available_height();
                             let resp = ui.allocate_ui_with_layout(
@@ -2288,13 +2290,8 @@ mod tests {
                 );
                 out.textures_delta.clear();
 
-                let status_bar_rect = egui::containers::panel::PanelState::load(
-                    &ctx,
-                    egui::Id::new("luna_central_status_bar"),
-                )
-                .expect("status bar PanelState")
-                .outer_rect;
                 if frame_idx >= 1 {
+                    assert!(status_bar_rect.is_positive(), "status bar rect");
                     assert!(
                         pane_bottom <= status_bar_rect.min.y + 0.5,
                         "screen {screen_size:?}: pane bottom ({pane_bottom}) overflowed into status bar top ({})",

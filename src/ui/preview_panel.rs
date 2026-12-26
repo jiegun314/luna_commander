@@ -850,7 +850,7 @@ fn render_image_lightbox(
     }
 
     let screen_rect = ctx.content_rect();
-    egui::Area::new(egui::Id::new("luna_image_lightbox"))
+    egui::Area::new(egui::Id::unique("luna_image_lightbox"))
         .order(egui::Order::Foreground)
         .fixed_pos(screen_rect.min)
         .show(ctx, |ui| {

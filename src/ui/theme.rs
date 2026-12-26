@@ -187,7 +187,7 @@ pub fn palette_with_accent(mode: ThemeMode, accent: AccentColor) -> ThemePalette
 
 /// Reads the currently active `AccentColor` stored in `egui::Context` (defaults to `SystemBlue`).
 pub fn current_accent_color(ctx: &egui::Context) -> AccentColor {
-    ctx.data(|d| d.get_temp::<AccentColor>(egui::Id::new("luna_accent_color")))
+    ctx.data(|d| d.get_temp::<AccentColor>(egui::Id::unique("luna_accent_color")))
         .unwrap_or_default()
 }
 
@@ -305,7 +305,7 @@ pub fn modal_style(mode: ThemeMode, accent: AccentColor) -> ModalStyle {
 
 /// Applies the selected `(ThemeMode, AccentColor)` visuals and harmonious spacing to `egui::Context`.
 pub fn apply_theme(ctx: &egui::Context, mode: ThemeMode, accent: AccentColor) {
-    ctx.data_mut(|d| d.insert_temp(egui::Id::new("luna_accent_color"), accent));
+    ctx.data_mut(|d| d.insert_temp(egui::Id::unique("luna_accent_color"), accent));
     let p = palette_with_accent(mode, accent);
     let mut visuals = match mode {
         ThemeMode::Dark => Visuals::dark(),

@@ -1,6 +1,6 @@
 [package]
 name = "tc-egui"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2024"
 
 [[bin]]
@@ -9,15 +9,15 @@ path = "src/main.rs"
 
 [dependencies]
 # UI 框架与虚拟表格扩展（版本号需与 egui 保持一致）
-egui = "0.36"
-eframe = { version = "0.36", features = ["default_fonts"] }
-egui_extras = "0.36"
-egui_commonmark = "0.25"
+egui = "0.38"
+eframe = { version = "0.38", features = ["default_fonts"] }
+egui_extras = "0.38"
+egui_commonmark = "0.27"
 
 # 后台 I/O 线程通信与跨平台系统能力
 crossbeam-channel = "0.5"
 raw-window-handle = "0.6"
-trash = "5"
+trash = "5.4.2"
 notify = "8"
 directories = "6"
 serde = { version = "1.0.229", features = ["derive"] }
@@ -26,7 +26,7 @@ regex = "1.13.2"
 zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
 flate2 = "1.1.11"
 tar = "0.4.46"
-lucide-icons = "1.87.0"
+lucide-icons = "1.96.0"
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "ico", "tga", "pnm", "hdr"] }
 kamadak-exif = "0.6.2"
 lofty = "0.26.0"
