@@ -254,6 +254,316 @@ pub fn icon_colored(icon: Icon, size: f32, color: Color32) -> RichText {
     icon_rich_text(icon, size).color(color)
 }
 
+/// Paints already-laid-out icon and label galleys optically centered by `mesh_bounds.center().y`.
+#[allow(clippy::too_many_arguments)]
+fn paint_centered_galleys(
+    ui: &egui::Ui,
+    rect: egui::Rect,
+    icon_galley: std::sync::Arc<egui::Galley>,
+    icon_color: Color32,
+    text_galley: Option<std::sync::Arc<egui::Galley>>,
+    text_color: Color32,
+    gap: f32,
+    left_pad: Option<f32>,
+) {
+    let icon_w = icon_galley.size().x;
+    let total_w = icon_w + text_galley.as_ref().map_or(0.0, |g| gap + g.size().x);
+    let start_x = match left_pad {
+        Some(pad) => rect.left() + pad,
+        None => rect.center().x - total_w * 0.5,
+    };
+    let icon_cy = if icon_galley.mesh_bounds.is_positive() {
+        icon_galley.mesh_bounds.center().y
+    } else {
+        icon_galley.size().y * 0.5
+    };
+    ui.painter().galley(
+        egui::pos2(start_x, rect.center().y - icon_cy),
+        icon_galley,
+        icon_color,
+    );
+    if let Some(tg) = text_galley {
+        let text_cy = if tg.mesh_bounds.is_positive() {
+            tg.mesh_bounds.center().y
+        } else {
+            tg.size().y * 0.5
+        };
+        ui.painter().galley(
+            egui::pos2(start_x + icon_w + gap, rect.center().y - text_cy),
+            tg,
+            text_color,
+        );
+    }
+}
+
+/// Renders an emphasized pill button with optically centered Lucide icon and label.
+#[allow(clippy::too_many_arguments)]
+pub fn accent_pill_button(
+    ui: &mut egui::Ui,
+    icon: Icon,
+    icon_size: f32,
+    label: &str,
+    text_size: f32,
+    fill: Color32,
+    stroke: egui::Stroke,
+    fg: Color32,
+    enabled: bool,
+    height: f32,
+) -> egui::Response {
+    let gap = 5.0;
+    let pad_x = 10.0;
+    let icon_galley = ui.painter().layout_no_wrap(
+        icon.unicode().to_string(),
+        FontId::new(icon_size, lucide_family()),
+        fg,
+    );
+    let text_galley = ui.painter().layout_no_wrap(
+        label.to_string(),
+        FontId::new(text_size, FontFamily::Proportional),
+        fg,
+    );
+    let desired = egui::vec2(
+        (pad_x * 2.0 + icon_galley.size().x + gap + text_galley.size().x).ceil(),
+        height,
+    );
+    let sense = if enabled {
+        egui::Sense::click()
+    } else {
+        egui::Sense::hover()
+    };
+    let (rect, response) = ui.allocate_exact_size(desired, sense);
+    let response = if enabled {
+        response.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        response
+    };
+    if ui.is_rect_visible(rect) {
+        let (eff_fill, eff_stroke, eff_fg) = if !enabled {
+            (
+                fill.gamma_multiply(0.5),
+                stroke.color.gamma_multiply(0.5),
+                fg.gamma_multiply(0.45),
+            )
+        } else if response.is_pointer_button_down_on() || response.hovered() {
+            (fill.gamma_multiply(1.15), stroke.color, fg)
+        } else {
+            (fill, stroke.color, fg)
+        };
+        ui.painter().rect(
+            rect,
+            egui::CornerRadius::same(5),
+            eff_fill,
+            egui::Stroke::new(stroke.width, eff_stroke),
+            egui::StrokeKind::Inside,
+        );
+        paint_centered_galleys(
+            ui,
+            rect,
+            icon_galley,
+            eff_fg,
+            Some(text_galley),
+            eff_fg,
+            gap,
+            None,
+        );
+    }
+    response
+}
+
+/// Renders a left-aligned sidebar navigation/action item with optically centered icon and label.
+#[allow(clippy::too_many_arguments)]
+pub fn centered_icon_nav_item(
+    ui: &mut egui::Ui,
+    icon: Icon,
+    icon_size: f32,
+    icon_color: Color32,
+    label: &str,
+    text_size: f32,
+    selected: bool,
+    enabled: bool,
+    height: f32,
+    fill_width: bool,
+) -> egui::Response {
+    let gap = 6.0;
+    let pad_x = 5.0;
+    let icon_galley = ui.painter().layout_no_wrap(
+        icon.unicode().to_string(),
+        FontId::new(icon_size, lucide_family()),
+        icon_color,
+    );
+    let text_galley = ui.painter().layout_no_wrap(
+        label.to_string(),
+        FontId::new(text_size, FontFamily::Proportional),
+        ui.visuals().text_color(),
+    );
+    let width = if fill_width {
+        ui.available_width().max(40.0)
+    } else {
+        (pad_x * 2.0 + icon_galley.size().x + gap + text_galley.size().x).ceil()
+    };
+    let sense = if enabled {
+        egui::Sense::click()
+    } else {
+        egui::Sense::hover()
+    };
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, height), sense);
+    let response = if enabled {
+        response.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        response
+    };
+    if ui.is_rect_visible(rect) {
+        let visuals = ui.visuals();
+        let bg = if selected {
+            visuals.selection.bg_fill
+        } else if enabled && response.hovered() {
+            visuals.widgets.hovered.weak_bg_fill
+        } else {
+            Color32::TRANSPARENT
+        };
+        if bg != Color32::TRANSPARENT {
+            ui.painter()
+                .rect_filled(rect, egui::CornerRadius::same(4), bg);
+        }
+        let text_fg = if !enabled {
+            visuals.weak_text_color()
+        } else if selected {
+            visuals.selection.stroke.color
+        } else {
+            visuals.text_color()
+        };
+        let eff_icon_fg = if !enabled {
+            icon_color.gamma_multiply(0.45)
+        } else if icon_color == Color32::PLACEHOLDER {
+            text_fg
+        } else {
+            icon_color
+        };
+        paint_centered_galleys(
+            ui,
+            rect,
+            icon_galley,
+            eff_icon_fg,
+            Some(text_galley),
+            text_fg,
+            gap,
+            Some(pad_x),
+        );
+    }
+    response
+}
+
+/// Renders an archive preview row with optically centered icon, name, and right-aligned size text.
+#[allow(clippy::too_many_arguments)]
+pub fn paint_centered_icon_label_preview(
+    ui: &egui::Ui,
+    rect: egui::Rect,
+    icon: Icon,
+    icon_size: f32,
+    icon_color: Color32,
+    name: &str,
+    text_size: f32,
+    text_color: Color32,
+    right_text: &str,
+) {
+    let icon_galley = ui.painter().layout_no_wrap(
+        icon.unicode().to_string(),
+        FontId::new(icon_size, lucide_family()),
+        icon_color,
+    );
+    let size_galley = ui.painter().layout_no_wrap(
+        right_text.to_string(),
+        FontId::monospace((text_size - 1.5).max(10.0)),
+        ui.visuals().weak_text_color(),
+    );
+    let size_w = size_galley.size().x;
+    let max_name_w = (rect.width() - 6.0 - icon_galley.size().x - 6.0 - size_w - 12.0).max(20.0);
+    let mut name_job = LayoutJob::single_section(
+        name.to_string(),
+        TextFormat {
+            font_id: FontId::new(text_size, FontFamily::Proportional),
+            color: text_color,
+            ..Default::default()
+        },
+    );
+    name_job.wrap = egui::text::TextWrapping::truncate_at_width(max_name_w);
+    let name_galley = ui.painter().layout_job(name_job);
+
+    let icon_cy = if icon_galley.mesh_bounds.is_positive() {
+        icon_galley.mesh_bounds.center().y
+    } else {
+        icon_galley.size().y * 0.5
+    };
+    let name_cy = if name_galley.mesh_bounds.is_positive() {
+        name_galley.mesh_bounds.center().y
+    } else {
+        name_galley.size().y * 0.5
+    };
+    let size_cy = if size_galley.mesh_bounds.is_positive() {
+        size_galley.mesh_bounds.center().y
+    } else {
+        size_galley.size().y * 0.5
+    };
+    let icon_w = icon_galley.size().x;
+    ui.painter().galley(
+        egui::pos2(rect.left() + 6.0, rect.center().y - icon_cy),
+        icon_galley,
+        icon_color,
+    );
+    ui.painter().galley(
+        egui::pos2(rect.left() + 6.0 + icon_w + 6.0, rect.center().y - name_cy),
+        name_galley,
+        text_color,
+    );
+    ui.painter().galley(
+        egui::pos2(rect.right() - 6.0 - size_w, rect.center().y - size_cy),
+        size_galley,
+        ui.visuals().weak_text_color(),
+    );
+}
+
+/// Renders a non-interactive icon + label heading with optically centered glyph alignment.
+#[allow(clippy::too_many_arguments)]
+pub fn centered_icon_heading(
+    ui: &mut egui::Ui,
+    icon: Icon,
+    icon_size: f32,
+    icon_color: Color32,
+    label: &str,
+    text_size: f32,
+    text_color: Color32,
+    height: f32,
+) -> egui::Response {
+    let gap = 5.0;
+    let icon_galley = ui.painter().layout_no_wrap(
+        icon.unicode().to_string(),
+        FontId::new(icon_size, lucide_family()),
+        icon_color,
+    );
+    let text_galley = ui.painter().layout_no_wrap(
+        label.to_string(),
+        FontId::new(text_size, FontFamily::Proportional),
+        text_color,
+    );
+    let (rect, response) = ui.allocate_exact_size(
+        egui::vec2((icon_galley.size().x + gap + text_galley.size().x).ceil(), height),
+        egui::Sense::hover(),
+    );
+    if ui.is_rect_visible(rect) {
+        paint_centered_galleys(
+            ui,
+            rect,
+            icon_galley,
+            icon_color,
+            Some(text_galley),
+            text_color,
+            gap,
+            Some(0.0),
+        );
+    }
+    response
+}
+
 /// Builds a `LayoutJob` combining a Lucide icon and a text label, both inheriting
 /// the button's active/hover/disabled text color via `Color32::PLACEHOLDER`.
 pub fn icon_label_job(icon: Icon, icon_size: f32, label: &str, text_size: f32) -> LayoutJob {

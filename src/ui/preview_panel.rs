@@ -3,7 +3,9 @@ use crate::io::preview::{
     format_duration_ms,
 };
 use crate::state::persist::PreviewSettings;
-use crate::state::preview::{ImageViewportState, ImageZoomMode, PreviewState, VideoPlaybackState};
+use crate::state::preview::{
+    ArchivePreviewDrag, ImageViewportState, ImageZoomMode, PreviewState, VideoPlaybackState,
+};
 use crate::ui::icons::add_square_icon_button;
 use crate::ui::pane_view::format_bytes;
 use egui::{Color32, RichText};
@@ -12,19 +14,27 @@ use lucide_icons::Icon;
 use std::time::{Duration, Instant};
 
 /// Action emitted by the Quick View / Preview panel.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PreviewPanelAction {
     None,
     Close,
+    ToggleDetached,
     PrevImage,
     NextImage,
+    SetPdfPage(usize),
+    NavigateArchiveDir(String),
+    ExtractArchiveEntry {
+        archive_path: std::path::PathBuf,
+        inner_dir: String,
+        selected_inner_paths: Vec<String>,
+    },
     PlayVideoFrom { start_ms: u64 },
     PauseVideo,
     OpenCurrentExternally,
     OpenSettings,
 }
 
-/// Renders the right-docked read-only Quick View / Preview panel (and optional Lightbox overlay).
+/// Renders the right-docked Quick View / Preview panel, or a standalone OS window when detached.
 pub fn render_preview_panel(
     ui: &mut egui::Ui,
     preview: &mut PreviewState,
@@ -32,11 +42,60 @@ pub fn render_preview_panel(
 ) -> PreviewPanelAction {
     let mut action = PreviewPanelAction::None;
 
-    egui::Panel::right("luna_preview_panel")
-        .resizable(true)
-        .default_size(340.0)
-        .min_size(220.0)
-        .show(ui, |ui| {
+    if preview.detached {
+        let title = match preview.current_path.as_ref().and_then(|p| p.file_name()) {
+            Some(name) => format!("预览 — {}", name.to_string_lossy()),
+            None => "预览".to_string(),
+        };
+        let viewport_id = egui::ViewportId::from_hash_of("luna_detached_preview_window");
+        let builder = egui::ViewportBuilder::default()
+            .with_title(title)
+            .with_inner_size([860.0, 680.0])
+            .with_min_inner_size([420.0, 320.0])
+            .with_resizable(true)
+            .with_minimize_button(true)
+            .with_maximize_button(true)
+            .with_close_button(true);
+
+        ui.ctx()
+            .show_viewport_immediate(viewport_id, builder, |child_ui, _class| {
+                if child_ui.input(|i| i.viewport().close_requested()) {
+                    action = PreviewPanelAction::Close;
+                    return;
+                }
+                egui::CentralPanel::default().show(child_ui, |ui| {
+                    render_preview_contents(ui, preview, settings, &mut action, true);
+                });
+                if preview.image_lightbox {
+                    render_image_lightbox(child_ui.ctx(), preview, &mut action);
+                }
+            });
+    } else {
+        egui::Panel::right("luna_preview_panel")
+            .resizable(true)
+            .default_size(340.0)
+            .min_size(220.0)
+            .show(ui, |ui| {
+                render_preview_contents(ui, preview, settings, &mut action, false);
+            });
+
+        if preview.image_lightbox {
+            render_image_lightbox(ui.ctx(), preview, &mut action);
+        }
+    }
+
+    action
+}
+
+fn render_preview_contents(
+    ui: &mut egui::Ui,
+    preview: &mut PreviewState,
+    settings: &PreviewSettings,
+    action: &mut PreviewPanelAction,
+    is_detached: bool,
+) {
+    let mut local_action = PreviewPanelAction::None;
+    {
             ui.horizontal(|ui| {
                 ui.strong("Preview");
                 if let Some(ref p) = preview.current_path {
@@ -56,13 +115,24 @@ pub fn render_preview_panel(
                         .on_hover_text("Close preview (F3 / Ctrl+Q)")
                         .clicked()
                     {
-                        action = PreviewPanelAction::Close;
+                        local_action = PreviewPanelAction::Close;
+                    }
+                    let (detach_icon, detach_tip) = if is_detached {
+                        (Icon::PanelRight, "停靠回主窗口")
+                    } else {
+                        (Icon::ExternalLink, "弹出为独立窗口")
+                    };
+                    if add_square_icon_button(ui, detach_icon, false, true)
+                        .on_hover_text(detach_tip)
+                        .clicked()
+                    {
+                        local_action = PreviewPanelAction::ToggleDetached;
                     }
                     if add_square_icon_button(ui, Icon::SlidersHorizontal, false, true)
                         .on_hover_text("预览与媒体模块设置")
                         .clicked()
                     {
-                        action = PreviewPanelAction::OpenSettings;
+                        local_action = PreviewPanelAction::OpenSettings;
                     }
                     if is_markdown {
                         ui.toggle_value(&mut preview.markdown_raw_mode, "Raw")
@@ -79,10 +149,16 @@ pub fn render_preview_panel(
 
             if preview.is_loading {
                 ui.weak("Loading preview...");
+                if local_action != PreviewPanelAction::None {
+                    *action = local_action;
+                }
                 return;
             }
 
             let active_req_id = preview.active_request_id;
+            let action_ref = &mut local_action;
+            let mut action = PreviewPanelAction::None;
+            let _ = action_ref;
             let mut active_image_disp: Option<(egui::TextureId, egui::Vec2)> = None;
             match &preview.content {
                 PreviewContent::Image {
@@ -154,6 +230,21 @@ pub fn render_preview_panel(
                     }
                     sync_video_stream_texture(ui, &mut preview.video_playback);
                 }
+                PreviewContent::Pdf {
+                    width,
+                    height,
+                    rgba,
+                    ..
+                } if *width > 0 && *height > 0 && !rgba.is_empty() => {
+                    ensure_preview_texture(
+                        ui,
+                        &mut preview.image_texture,
+                        active_req_id,
+                        *width,
+                        *height,
+                        rgba,
+                    );
+                }
                 _ => {}
             }
 
@@ -192,27 +283,6 @@ pub fn render_preview_panel(
                     metadata,
                     ..
                 } => {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.weak(format!(
-                            "{original_width} × {original_height} px | {}",
-                            format_bytes(*file_size)
-                        ));
-                        if *scaled_down {
-                            ui.colored_label(
-                                Color32::from_rgb(230, 180, 75),
-                                format!("(已等比缩略至 {width}×{height} 预览)"),
-                            );
-                        }
-                    });
-                    if let Some(meta) = metadata {
-                        let parts = meta.summary_parts();
-                        if !parts.is_empty() {
-                            ui.horizontal_wrapped(|ui| {
-                                ui.weak(parts.join(" · "));
-                            });
-                        }
-                    }
-
                     let image_size = active_image_disp
                         .map(|(_, sz)| sz)
                         .unwrap_or_else(|| egui::vec2((*width as f32).max(1.0), (*height as f32).max(1.0)));
@@ -220,7 +290,23 @@ pub fn render_preview_panel(
                     let zoom_pct =
                         (viewport.effective_zoom(image_size, est_viewport) * 100.0).round();
 
-                    ui.horizontal_wrapped(|ui| {
+                    let mut info_tip = format!(
+                        "{original_width} × {original_height} px | {}",
+                        format_bytes(*file_size)
+                    );
+                    if *scaled_down {
+                        info_tip.push_str(&format!("\n已等比缩略至 {width}×{height} 预览"));
+                    }
+                    if let Some(meta) = metadata {
+                        let parts = meta.summary_parts();
+                        if !parts.is_empty() {
+                            info_tip.push('\n');
+                            info_tip.push_str(&parts.join(" · "));
+                        }
+                    }
+
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
                         if add_square_icon_button(ui, Icon::ChevronLeft, false, true)
                             .on_hover_text("Previous image in folder")
                             .clicked()
@@ -236,8 +322,9 @@ pub fn render_preview_panel(
                         if ui
                             .selectable_label(
                                 viewport.mode == ImageZoomMode::FitToView,
-                                "适应窗口",
+                                "适应",
                             )
+                            .on_hover_text("适应窗口大小")
                             .clicked()
                         {
                             viewport.set_fit_to_view();
@@ -272,6 +359,20 @@ pub fn render_preview_panel(
                             open_lightbox = true;
                         }
                         ui.weak(format!("{zoom_pct:.0}%"));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let summary = format!(
+                                "{original_width}×{original_height} · {}",
+                                format_bytes(*file_size)
+                            );
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(summary).size(11.5).weak(),
+                                )
+                                .truncate()
+                                .selectable(false),
+                            )
+                            .on_hover_text(info_tip);
+                        });
                     });
                     ui.separator();
 
@@ -306,6 +407,242 @@ pub fn render_preview_panel(
                         &mut preview.video_playback,
                         &mut action,
                     );
+                }
+                PreviewContent::Pdf {
+                    file_size,
+                    page,
+                    page_count,
+                    width,
+                    height,
+                    page_width_pt,
+                    page_height_pt,
+                    note,
+                    ..
+                } => {
+                    ui.horizontal(|ui| {
+                        let has_prev = *page > 1;
+                        let has_next = *page_count > 0 && *page < *page_count;
+                        if ui
+                            .add_enabled(has_prev, egui::Button::new("‹ 上一页").small())
+                            .clicked()
+                        {
+                            action = PreviewPanelAction::SetPdfPage(page.saturating_sub(1));
+                        }
+                        let page_label = if *page_count > 0 {
+                            format!("{page} / {page_count}")
+                        } else {
+                            format!("第 {page} 页")
+                        };
+                        ui.label(RichText::new(page_label).monospace().size(12.0));
+                        if ui
+                            .add_enabled(has_next, egui::Button::new("下一页 ›").small())
+                            .clicked()
+                        {
+                            action = PreviewPanelAction::SetPdfPage(page.saturating_add(1));
+                        }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui
+                                .small_button("打开")
+                                .on_hover_text("使用系统默认阅读器打开 PDF")
+                                .clicked()
+                            {
+                                action = PreviewPanelAction::OpenCurrentExternally;
+                            }
+                        });
+                    });
+                    if *page_width_pt > 0 && *page_height_pt > 0 {
+                        ui.weak(format!(
+                            "PDF · {page_width_pt} × {page_height_pt} pt | {}",
+                            format_bytes(*file_size)
+                        ));
+                    } else {
+                        ui.weak(format!("PDF · {}", format_bytes(*file_size)));
+                    }
+                    if let Some(note_text) = note {
+                        ui.add_space(6.0);
+                        ui.colored_label(Color32::from_rgb(230, 180, 75), note_text);
+                    }
+                    ui.separator();
+                    if let Some(id) = tex_id
+                        && *width > 0
+                        && *height > 0
+                    {
+                        egui::ScrollArea::vertical()
+                            .id_salt(("preview_pdf_scroll", *page))
+                            .auto_shrink([false, false])
+                            .max_height(ui.available_height().max(1.0))
+                            .show(ui, |ui| {
+                                let avail_w = (ui.available_width() - 8.0).max(80.0);
+                                let aspect = (*height as f32) / (*width as f32).max(1.0);
+                                let disp_size = egui::vec2(avail_w, (avail_w * aspect).max(40.0));
+                                ui.vertical_centered(|ui| {
+                                    egui::Frame::new()
+                                        .fill(Color32::WHITE)
+                                        .stroke(egui::Stroke::new(
+                                            1.0,
+                                            Color32::from_black_alpha(30),
+                                        ))
+                                        .corner_radius(egui::CornerRadius::same(3))
+                                        .show(ui, |ui| {
+                                            ui.image(egui::load::SizedTexture::new(id, disp_size));
+                                        });
+                                });
+                            });
+                    }
+                }
+                PreviewContent::Archive {
+                    archive_path,
+                    inner_dir,
+                    file_size,
+                    entries,
+                } => {
+                    let display_dir = if inner_dir.is_empty() {
+                        "/".to_string()
+                    } else {
+                        format!("/{inner_dir}")
+                    };
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        let can_up = !inner_dir.is_empty();
+                        if ui
+                            .add_enabled(can_up, egui::Button::new("‹ 上级").small())
+                            .clicked()
+                        {
+                            let parent = inner_dir
+                                .trim_end_matches('/')
+                                .rsplit_once('/')
+                                .map(|(p, _)| p.to_string())
+                                .unwrap_or_default();
+                            action = PreviewPanelAction::NavigateArchiveDir(parent);
+                        }
+                        if ui
+                            .small_button("全部解压")
+                            .on_hover_text("将当前压缩包目录全部解压到对侧面板")
+                            .clicked()
+                        {
+                            action = PreviewPanelAction::ExtractArchiveEntry {
+                                archive_path: archive_path.clone(),
+                                inner_dir: String::new(),
+                                selected_inner_paths: Vec::new(),
+                            };
+                        }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(format!(
+                                        "{} 项 · {}",
+                                        entries.iter().filter(|e| e.name != "..").count(),
+                                        format_bytes(*file_size)
+                                    ))
+                                    .size(11.5)
+                                    .weak(),
+                                )
+                                .truncate()
+                                .selectable(false),
+                            );
+                        });
+                    });
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 2.0;
+                        if ui.small_button("根目录").clicked() && !inner_dir.is_empty() {
+                            action = PreviewPanelAction::NavigateArchiveDir(String::new());
+                        }
+                        let mut acc = String::new();
+                        for seg in inner_dir.split('/').filter(|s| !s.is_empty()) {
+                            if !acc.is_empty() {
+                                acc.push('/');
+                            }
+                            acc.push_str(seg);
+                            let target = acc.clone();
+                            ui.weak("/");
+                            if ui.small_button(seg).clicked() && target != *inner_dir {
+                                action = PreviewPanelAction::NavigateArchiveDir(target);
+                            }
+                        }
+                    });
+                    ui.weak(format!(
+                        "路径: {display_dir}（双击进入目录，拖动文件/目录到面板可直接解压）"
+                    ));
+                    ui.separator();
+
+                    egui::ScrollArea::vertical()
+                        .id_salt(("preview_archive_scroll", archive_path, inner_dir))
+                        .auto_shrink([false, false])
+                        .max_height(ui.available_height().max(1.0))
+                        .show(ui, |ui| {
+                            for entry in entries {
+                                if entry.name == ".." {
+                                    continue;
+                                }
+                                let item_inner_path =
+                                    entry.path.to_string_lossy().replace('\\', "/");
+                                let icon = crate::ui::icons::entry_icon(entry);
+                                let size_text = if entry.is_dir {
+                                    "<DIR>".to_string()
+                                } else {
+                                    entry.size.map(format_bytes).unwrap_or_else(|| "?".to_string())
+                                };
+                                let row_h = 22.0;
+                                let row_w = ui.available_width().max(60.0);
+                                let (row_rect, row_resp) = ui.allocate_exact_size(
+                                    egui::vec2(row_w, row_h),
+                                    egui::Sense::click_and_drag(),
+                                );
+                                if ui.is_rect_visible(row_rect) {
+                                    if row_resp.hovered() {
+                                        ui.painter().rect_filled(
+                                            row_rect,
+                                            egui::CornerRadius::same(4),
+                                            ui.visuals().widgets.hovered.weak_bg_fill,
+                                        );
+                                    }
+                                    let icon_color = if entry.is_dir {
+                                        ui.visuals().hyperlink_color
+                                    } else {
+                                        ui.visuals().text_color()
+                                    };
+                                    crate::ui::icons::paint_centered_icon_label_preview(
+                                        ui,
+                                        row_rect,
+                                        icon,
+                                        14.0,
+                                        icon_color,
+                                        &entry.name,
+                                        12.5,
+                                        ui.visuals().text_color(),
+                                        &size_text,
+                                    );
+                                }
+                                if row_resp.drag_started() {
+                                    preview.archive_drag = Some(ArchivePreviewDrag {
+                                        archive_path: archive_path.clone(),
+                                        inner_dir: inner_dir.clone(),
+                                        inner_path: item_inner_path.clone(),
+                                        display_name: entry.name.clone(),
+                                    });
+                                }
+                                if entry.is_dir && row_resp.double_clicked() {
+                                    action =
+                                        PreviewPanelAction::NavigateArchiveDir(item_inner_path.clone());
+                                }
+                                row_resp.context_menu(|ui| {
+                                    if entry.is_dir && ui.button("进入目录").clicked() {
+                                        action = PreviewPanelAction::NavigateArchiveDir(
+                                            item_inner_path.clone(),
+                                        );
+                                        ui.close();
+                                    }
+                                    if ui.button("解压到对侧面板").clicked() {
+                                        action = PreviewPanelAction::ExtractArchiveEntry {
+                                            archive_path: archive_path.clone(),
+                                            inner_dir: inner_dir.clone(),
+                                            selected_inner_paths: vec![item_inner_path.clone()],
+                                        };
+                                        ui.close();
+                                    }
+                                });
+                            }
+                        });
                 }
                 PreviewContent::Binary {
                     file_size,
@@ -373,13 +710,13 @@ pub fn render_preview_panel(
             if open_lightbox {
                 preview.image_lightbox = true;
             }
-        });
-
-    if preview.image_lightbox {
-        render_image_lightbox(ui.ctx(), preview, &mut action);
+            if local_action == PreviewPanelAction::None {
+                local_action = action;
+            }
     }
-
-    action
+    if local_action != PreviewPanelAction::None {
+        *action = local_action;
+    }
 }
 
 fn ensure_anim_textures(

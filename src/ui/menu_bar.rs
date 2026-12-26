@@ -578,16 +578,39 @@ pub fn render_icon_toolbar(
                 tab.show_hidden,
                 &mut triggered,
             );
-            toolbar_btn(
+            let preview_enabled =
+                can_execute_action(state, AppAction::QuickView, text_input_focused);
+            let preview_open = state.preview.is_open;
+            let (preview_fill, preview_stroke, preview_fg) = if preview_open {
+                (
+                    pal.accent_primary,
+                    egui::Stroke::new(1.0, pal.accent_primary),
+                    pal.accent_on_primary,
+                )
+            } else {
+                (
+                    pal.accent_selection_fill,
+                    egui::Stroke::new(1.0, pal.active_border.gamma_multiply(0.75)),
+                    pal.active_border,
+                )
+            };
+            if crate::ui::icons::accent_pill_button(
                 ui,
-                state,
-                text_input_focused,
-                AppAction::QuickView,
-                "预览",
-                "切换右侧预览窗口 (F3 / Ctrl+Q)",
-                state.preview.is_open,
-                &mut triggered,
-            );
+                Icon::PanelRight,
+                14.0,
+                "预览 F3",
+                12.5,
+                preview_fill,
+                preview_stroke,
+                preview_fg,
+                preview_enabled,
+                24.0,
+            )
+            .on_hover_text("切换右侧预览窗口 (F3 / Ctrl+Q)")
+            .clicked()
+            {
+                triggered = Some(AppAction::QuickView);
+            }
 
             toolbar_vertical_divider(ui, pal.toolbar_divider);
 

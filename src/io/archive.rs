@@ -27,19 +27,23 @@ pub struct ExtractSummary {
     pub cancelled: bool,
 }
 
-/// Returns `true` if `path` has a supported `.zip`, `.tar.gz`, or `.tgz` extension.
+/// Returns `true` if `path` has a supported `.zip`, `.tar.gz`, `.tgz`, or `.7z` extension.
 pub fn is_supported_archive(path: &Path) -> bool {
     let name = path
         .file_name()
         .map(|n| n.to_string_lossy().to_lowercase())
         .unwrap_or_default();
-    name.ends_with(".zip") || name.ends_with(".tar.gz") || name.ends_with(".tgz")
+    name.ends_with(".zip")
+        || name.ends_with(".tar.gz")
+        || name.ends_with(".tgz")
+        || name.ends_with(".7z")
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ArchiveKind {
     Zip,
     TarGz,
+    SevenZ,
 }
 
 fn detect_archive_kind(path: &Path) -> Result<ArchiveKind, String> {
@@ -51,6 +55,8 @@ fn detect_archive_kind(path: &Path) -> Result<ArchiveKind, String> {
         Ok(ArchiveKind::Zip)
     } else if name.ends_with(".tar.gz") || name.ends_with(".tgz") {
         Ok(ArchiveKind::TarGz)
+    } else if name.ends_with(".7z") {
+        Ok(ArchiveKind::SevenZ)
     } else {
         Err(format!("Unsupported archive format: '{}'", path.display()))
     }
@@ -175,9 +181,110 @@ pub fn read_archive_dir(archive_path: &Path, inner_dir: &str) -> Result<Vec<DirE
                 insert_virtual_child(&mut children, prefix, &rel, is_dir_entry, size, modified);
             }
         }
+        ArchiveKind::SevenZ => {
+            let entries = list_7z_entries(archive_path)?;
+            for (is_dir_entry, size, raw_path) in entries {
+                let Ok(rel) = sanitize_archive_rel_path(&raw_path) else {
+                    continue;
+                };
+                insert_virtual_child(&mut children, prefix, &rel, is_dir_entry, size, None);
+            }
+        }
     }
 
     Ok(children.into_values().collect())
+}
+
+struct StageTempDir(PathBuf);
+impl StageTempDir {
+    fn create() -> std::io::Result<Self> {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!(
+            "luna_7z_stage_{}_{}",
+            std::process::id(),
+            nanos
+        ));
+        std::fs::create_dir_all(&dir)?;
+        Ok(Self(dir))
+    }
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+impl Drop for StageTempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn bsdtar_command() -> std::process::Command {
+    #[cfg(target_os = "macos")]
+    let bin = if Path::new("/usr/bin/bsdtar").is_file() {
+        "/usr/bin/bsdtar"
+    } else {
+        "bsdtar"
+    };
+    #[cfg(target_os = "windows")]
+    let bin = "tar";
+    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
+    let bin = "bsdtar";
+
+    #[allow(unused_mut)]
+    let mut cmd = std::process::Command::new(bin);
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd
+}
+
+/// Parses one line of `bsdtar -tvf` output into `(is_dir, size, raw_path)`.
+pub(crate) fn parse_bsdtar_verbose_line(line: &str) -> Option<(bool, Option<u64>, String)> {
+    let trimmed = line.trim_end_matches(['\r', '\n']);
+    if trimmed.is_empty() {
+        return None;
+    }
+    let is_dir = trimmed.starts_with('d');
+    // Format: `<mode> <links> <owner> <group> <size> <mon> <day> <time/year> <path...>`
+    let mut rest = trimmed;
+    let mut size: Option<u64> = None;
+    for col in 0..8 {
+        rest = rest.trim_start();
+        let next_ws = rest.find(char::is_whitespace)?;
+        let token = &rest[..next_ws];
+        if col == 4 && !is_dir {
+            size = token.parse::<u64>().ok();
+        }
+        rest = &rest[next_ws..];
+    }
+    let raw_path = rest.trim_start().to_string();
+    if raw_path.is_empty() {
+        return None;
+    }
+    Some((is_dir || raw_path.ends_with('/'), size, raw_path))
+}
+
+fn list_7z_entries(archive_path: &Path) -> Result<Vec<(bool, Option<u64>, String)>, String> {
+    let output = bsdtar_command()
+        .arg("-tvf")
+        .arg(archive_path)
+        .output()
+        .map_err(|e| format!("无法调用 bsdtar/tar 读取 7z 压缩包（{}）: {e}", archive_path.display()))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        return Err(if stderr.is_empty() {
+            format!("无法解析 7z 文件 '{}'（可能已损坏或需要密码）", archive_path.display())
+        } else {
+            format!("读取 7z 失败: {stderr}")
+        });
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    Ok(stdout.lines().filter_map(parse_bsdtar_verbose_line).collect())
 }
 
 fn insert_virtual_child(
@@ -465,6 +572,104 @@ where
                             break;
                         }
                         Err(StreamErr::Msg(msg)) => summary.failed.push((raw_name, msg)),
+                    }
+                }
+            }
+        }
+        ArchiveKind::SevenZ => {
+            let entries = match list_7z_entries(archive_path) {
+                Ok(e) => e,
+                Err(msg) => {
+                    summary.failed.push((archive_path.display().to_string(), msg));
+                    return summary;
+                }
+            };
+            let mut valid_entries: Vec<(bool, String, PathBuf)> = Vec::new();
+            for (is_dir_entry, _size, raw_name) in entries {
+                match sanitize_archive_rel_path(&raw_name) {
+                    Ok(sanitized) => {
+                        let rel_str = sanitized.to_string_lossy().replace('\\', "/");
+                        if matches_selection(&rel_str, selected_inner_paths) {
+                            let dest_rel = strip_inner_prefix(&rel_str, prefix);
+                            if !dest_rel.as_os_str().is_empty() {
+                                valid_entries.push((is_dir_entry, raw_name, dest_rel));
+                            }
+                        }
+                    }
+                    Err(reason) => summary.rejected_unsafe.push(reason),
+                }
+            }
+            if cancel_flag.load(Ordering::Relaxed) {
+                summary.cancelled = true;
+                return summary;
+            }
+            let Ok(stage_dir) = StageTempDir::create() else {
+                summary.failed.push((
+                    archive_path.display().to_string(),
+                    "Failed to create staging temp directory for 7z extraction.".to_string(),
+                ));
+                return summary;
+            };
+            let mut cmd = bsdtar_command();
+            cmd.arg("-xf")
+                .arg(archive_path)
+                .arg("-C")
+                .arg(stage_dir.path());
+            let output = match cmd.output() {
+                Ok(o) => o,
+                Err(e) => {
+                    summary.failed.push((
+                        archive_path.display().to_string(),
+                        format!("Failed to invoke bsdtar/tar for 7z extraction: {e}"),
+                    ));
+                    return summary;
+                }
+            };
+            if !output.status.success() {
+                let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+                summary.failed.push((
+                    archive_path.display().to_string(),
+                    if stderr.is_empty() {
+                        "7z extraction failed (archive may be corrupt or encrypted).".to_string()
+                    } else {
+                        stderr
+                    },
+                ));
+                return summary;
+            }
+            let total = valid_entries.len();
+            for (is_dir_entry, raw_name, dest_rel) in valid_entries {
+                if cancel_flag.load(Ordering::Relaxed) {
+                    summary.cancelled = true;
+                    break;
+                }
+                let src_path = stage_dir.path().join(&raw_name);
+                let dest_path = match resolve_safe_dest(dest_root, &dest_rel) {
+                    Ok(p) => p,
+                    Err(reason) => {
+                        summary.rejected_unsafe.push(reason);
+                        continue;
+                    }
+                };
+                on_progress(summary.extracted_count, total, Some(raw_name.clone()));
+                if is_dir_entry {
+                    if let Err(e) = std::fs::create_dir_all(&dest_path) {
+                        summary.failed.push((raw_name, format!("mkdir failed: {e}")));
+                    }
+                } else {
+                    if let Some(parent) = dest_path.parent()
+                        && let Err(e) = std::fs::create_dir_all(parent)
+                    {
+                        summary.failed.push((raw_name, format!("mkdir failed: {e}")));
+                        continue;
+                    }
+                    if src_path.is_file() {
+                        match std::fs::copy(&src_path, &dest_path) {
+                            Ok(_) => summary.extracted_count += 1,
+                            Err(e) => {
+                                summary.failed.push((raw_name, format!("copy failed: {e}")));
+                            }
+                        }
                     }
                 }
             }

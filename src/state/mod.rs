@@ -544,8 +544,6 @@ impl AppState {
         let dims = (width.round() as i32, height.round() as i32);
         if self.last_window_size != Some(dims) {
             self.last_window_size = Some(dims);
-            self.column_widths = ColumnWidths::default();
-            self.column_reset_epoch = self.column_reset_epoch.wrapping_add(1);
         }
     }
 
@@ -644,7 +642,7 @@ mod tests {
     }
 
     #[test]
-    fn sync_window_size_resets_column_widths_on_resize_only() {
+    fn sync_window_size_preserves_columns_without_table_rebuild() {
         let dir = TempDir::new().expect("tempdir");
         let mut app = AppState::new(dir.path().to_path_buf(), dir.path().to_path_buf());
         app.column_widths = ColumnWidths {
@@ -653,21 +651,17 @@ mod tests {
             modified: 190.0,
         };
 
-        // Startup sync resets to defaults and bumps epoch.
+        // Startup sync records window size without resetting user columns or rebuilding tables.
         app.sync_window_size(1200.0, 800.0);
-        assert_eq!(app.column_widths, ColumnWidths::default());
-        assert_eq!(app.column_reset_epoch, 1);
+        assert_eq!(app.last_window_size, Some((1200, 800)));
+        assert_eq!(app.column_widths.size, 120.0);
+        assert_eq!(app.column_reset_epoch, 0);
 
-        // Simulate user adjustment while window size stays unchanged.
-        app.column_widths.size = 110.0;
-        app.sync_window_size(1200.2, 799.8);
-        assert_eq!(app.column_widths.size, 110.0);
-        assert_eq!(app.column_reset_epoch, 1);
-
-        // Resizing the window resets back to defaults and bumps epoch.
+        // Resizing the window updates tracked size without bumping column_reset_epoch.
         app.sync_window_size(1440.0, 900.0);
-        assert_eq!(app.column_widths, ColumnWidths::default());
-        assert_eq!(app.column_reset_epoch, 2);
+        assert_eq!(app.last_window_size, Some((1440, 900)));
+        assert_eq!(app.column_widths.size, 120.0);
+        assert_eq!(app.column_reset_epoch, 0);
     }
 
     #[test]

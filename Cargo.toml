@@ -1,6 +1,6 @@
 [package]
 name = "tc-egui"
-version = "0.1.15"
+version = "0.2.0"
 edition = "2024"
 
 [[bin]]
@@ -27,7 +27,7 @@ zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
 flate2 = "1.1.11"
 tar = "0.4.46"
 lucide-icons = "1.87.0"
-image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "ico"] }
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "ico", "tga", "pnm", "hdr"] }
 kamadak-exif = "0.6.2"
 lofty = "0.26.0"
 ureq = "2"

@@ -263,6 +263,42 @@ impl IoWorker {
                             });
                             worker_ctx.request_repaint();
                         }
+                        IoCommand::LoadPdfPage {
+                            request_id,
+                            path,
+                            page,
+                            max_dimension,
+                        } => {
+                            let file_size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+                            let content =
+                                crate::io::preview::load_pdf_preview(&path, file_size, page, max_dimension);
+                            let _ = worker_event_tx.send(IoEvent::PreviewLoaded {
+                                request_id,
+                                path,
+                                content,
+                            });
+                            worker_ctx.request_repaint();
+                        }
+                        IoCommand::LoadArchivePreviewDir {
+                            request_id,
+                            archive_path,
+                            inner_dir,
+                        } => {
+                            let file_size = std::fs::metadata(&archive_path)
+                                .map(|m| m.len())
+                                .unwrap_or(0);
+                            let content = crate::io::preview::load_archive_preview_dir(
+                                &archive_path,
+                                &inner_dir,
+                                file_size,
+                            );
+                            let _ = worker_event_tx.send(IoEvent::PreviewLoaded {
+                                request_id,
+                                path: archive_path,
+                                content,
+                            });
+                            worker_ctx.request_repaint();
+                        }
                         IoCommand::BatchRename {
                             pane,
                             tab_id,

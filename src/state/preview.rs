@@ -19,6 +19,15 @@ pub enum ImageZoomMode {
     Custom,
 }
 
+/// In-flight drag payload for dragging an entry out of the archive preview panel into a pane.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArchivePreviewDrag {
+    pub archive_path: PathBuf,
+    pub inner_dir: String,
+    pub inner_path: String,
+    pub display_name: String,
+}
+
 /// Interactive zoom & pan state for the built-in image preview canvas.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ImageViewportState {
@@ -198,6 +207,7 @@ impl Drop for VideoPlaybackState {
 /// State for the optional Quick View / Preview panel.
 pub struct PreviewState {
     pub is_open: bool,
+    pub detached: bool,
     pub active_request_id: u64,
     next_request_id: u64,
     pub current_path: Option<PathBuf>,
@@ -216,6 +226,7 @@ pub struct PreviewState {
     pub image_lightbox: bool,
     pub image_viewport: ImageViewportState,
     pub video_playback: VideoPlaybackState,
+    pub archive_drag: Option<ArchivePreviewDrag>,
     pub commonmark_cache: egui_commonmark::CommonMarkCache,
 }
 
@@ -229,6 +240,7 @@ impl PreviewState {
     pub fn new() -> Self {
         Self {
             is_open: false,
+            detached: false,
             active_request_id: 0,
             next_request_id: 1,
             current_path: None,
@@ -247,6 +259,7 @@ impl PreviewState {
             image_lightbox: false,
             image_viewport: ImageViewportState::default(),
             video_playback: VideoPlaybackState::default(),
+            archive_drag: None,
             commonmark_cache: egui_commonmark::CommonMarkCache::default(),
         }
     }
@@ -255,6 +268,7 @@ impl PreviewState {
     pub fn set_open(&mut self, open: bool) {
         self.is_open = open;
         if !open {
+            self.detached = false;
             self.current_path = None;
             self.pending_path = None;
             self.pending_since = None;
@@ -268,6 +282,7 @@ impl PreviewState {
             self.image_lightbox = false;
             self.image_viewport.reset();
             self.video_playback.reset();
+            self.archive_drag = None;
             self.commonmark_cache = egui_commonmark::CommonMarkCache::default();
         }
     }
@@ -341,6 +356,33 @@ impl PreviewState {
         self.is_loading = true;
         self.video_playback.reset();
         Some((id, path))
+    }
+
+    /// Allocates a new preview request for rendering a specific 1-based page of the current PDF.
+    pub fn request_pdf_page(&mut self, page: usize) -> Option<(u64, PathBuf, usize)> {
+        if !self.is_open {
+            return None;
+        }
+        let path = self.current_path.clone()?;
+        let id = self.next_request_id;
+        self.next_request_id += 1;
+        self.active_request_id = id;
+        self.is_loading = true;
+        Some((id, path, page.max(1)))
+    }
+
+    /// Allocates a new preview request for browsing a subdirectory inside the current archive.
+    pub fn request_archive_dir(&mut self, inner_dir: String) -> Option<(u64, PathBuf, String)> {
+        if !self.is_open {
+            return None;
+        }
+        let path = self.current_path.clone()?;
+        let id = self.next_request_id;
+        self.next_request_id += 1;
+        self.active_request_id = id;
+        self.is_loading = true;
+        self.archive_drag = None;
+        Some((id, path, inner_dir))
     }
 
     /// Forces an immediate reload of `current_path` (or `pending_path`) when preview settings change.

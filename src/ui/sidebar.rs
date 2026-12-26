@@ -2,7 +2,9 @@ use crate::io::platform::SidebarEntry;
 use crate::state::actions::AppAction;
 use crate::state::persist::ThemeMode;
 use crate::state::{is_app_launch_candidate, AppState};
-use crate::ui::icons::{add_square_icon_button, icon_colored_label_job, icon_label_job};
+use crate::ui::icons::{
+    add_square_icon_button, centered_icon_heading, centered_icon_nav_item,
+};
 use crate::ui::theme::palette_with_accent;
 use egui::Align;
 use lucide_icons::Icon;
@@ -154,11 +156,19 @@ pub fn render_sidebar(ui: &mut egui::Ui, state: &mut AppState) -> Vec<SidebarAct
                         (Icon::Keyboard, "快捷键速查", AppAction::OpenShortcutsHelp),
                         (Icon::Info, "关于", AppAction::OpenAbout),
                     ] {
-                        let job = icon_label_job(icon, 16.0, label, 13.5);
-                        if ui
-                            .add_enabled(!modal_open, egui::Button::selectable(false, job))
-                            .on_hover_cursor(egui::CursorIcon::PointingHand)
-                            .clicked()
+                        if centered_icon_nav_item(
+                            ui,
+                            icon,
+                            15.5,
+                            egui::Color32::PLACEHOLDER,
+                            label,
+                            13.0,
+                            false,
+                            !modal_open,
+                            24.0,
+                            true,
+                        )
+                        .clicked()
                         {
                             actions.push(SidebarAction::App(app_action));
                         }
@@ -316,11 +326,19 @@ fn render_section(
     } else {
         Icon::ChevronRight
     };
-    if ui
-        .add(
-            egui::Button::new(icon_label_job(arrow_icon, 14.0, title, 12.5)).frame(false),
-        )
-        .clicked()
+    if centered_icon_nav_item(
+        ui,
+        arrow_icon,
+        12.5,
+        ui.visuals().weak_text_color(),
+        title,
+        11.5,
+        false,
+        true,
+        22.0,
+        false,
+    )
+    .clicked()
     {
         *expanded = !*expanded;
     }
@@ -343,13 +361,22 @@ fn render_section(
         };
         ui.horizontal(|ui| {
             ui.add_space(6.0);
-            let job = icon_colored_label_job(icon, 16.5, accent, &entry.label, 14.0);
-            let resp = ui
-                .add_enabled(!modal_open, egui::Button::selectable(is_current, job))
-                .on_hover_text(format!(
-                    "{}\n(点击在当前栏打开，Shift+点击在对侧栏打开)",
-                    entry.path.display()
-                ));
+            let resp = centered_icon_nav_item(
+                ui,
+                icon,
+                16.0,
+                accent,
+                &entry.label,
+                13.5,
+                is_current,
+                !modal_open,
+                25.0,
+                true,
+            )
+            .on_hover_text(format!(
+                "{}\n(点击在当前栏打开，Shift+点击在对侧栏打开)",
+                entry.path.display()
+            ));
             if resp.clicked() {
                 actions.push(SidebarAction::Navigate {
                     path: entry.path.clone(),
@@ -385,11 +412,19 @@ fn render_quick_apps_section(
     } else {
         Icon::ChevronRight
     };
-    if ui
-        .add(
-            egui::Button::new(icon_label_job(arrow_icon, 14.0, "应用直达", 12.5)).frame(false),
-        )
-        .clicked()
+    if centered_icon_nav_item(
+        ui,
+        arrow_icon,
+        12.5,
+        pal.text_secondary,
+        "应用直达",
+        11.5,
+        false,
+        true,
+        22.0,
+        false,
+    )
+    .clicked()
     {
         *expanded = !*expanded;
     }
@@ -402,7 +437,7 @@ fn render_quick_apps_section(
         ui.horizontal(|ui| {
             ui.add_space(12.0);
             ui.label(
-                egui::RichText::new("拖动应用到此处直达")
+                egui::RichText::new("拖入应用")
                     .size(12.0)
                     .color(secondary_text),
             );
@@ -459,17 +494,26 @@ fn render_quick_apps_section(
                 resp.on_hover_cursor(egui::CursorIcon::PointingHand)
                     .on_hover_text(format!("{}\n(点击直接启动应用)", entry.path.display()))
             } else {
-                let job = icon_colored_label_job(Icon::Rocket, 16.5, accent, &entry.label, 14.0);
-                ui.add_enabled(!modal_open, egui::Button::selectable(false, job))
-                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                    .on_hover_text(format!("{}\n(点击直接启动应用)", entry.path.display()))
+                centered_icon_nav_item(
+                    ui,
+                    Icon::Rocket,
+                    16.0,
+                    accent,
+                    &entry.label,
+                    13.5,
+                    false,
+                    !modal_open,
+                    25.0,
+                    true,
+                )
+                .on_hover_text(format!("{}\n(点击直接启动应用)", entry.path.display()))
             };
             if !modal_open && resp.clicked() {
                 actions.push(SidebarAction::LaunchQuickApp(entry.path.clone()));
             }
             if !modal_open {
                 resp.context_menu(|ui| {
-                    if ui.button("从应用直达移除").clicked() {
+                    if ui.button("移除").clicked() {
                         actions.push(SidebarAction::RemoveQuickApp(entry.path.clone()));
                         ui.close();
                     }
@@ -530,22 +574,27 @@ fn render_network_info_card(
     let default_info = crate::io::platform::NetworkInfo::default();
     let net = info.unwrap_or(&default_info);
 
+    let card_fill = if ui.visuals().dark_mode {
+        egui::Color32::from_white_alpha(10)
+    } else {
+        egui::Color32::from_black_alpha(6)
+    };
     egui::Frame::new()
-        .fill(pal.inactive_pane_bg)
-        .stroke(egui::Stroke::new(1.0, pal.toolbar_divider))
-        .corner_radius(egui::CornerRadius::same(6))
+        .fill(card_fill)
+        .stroke(egui::Stroke::NONE)
+        .corner_radius(egui::CornerRadius::same(8))
         .inner_margin(egui::Margin::symmetric(8, 6))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.add(
-                    egui::Label::new(icon_colored_label_job(
-                        Icon::Globe,
-                        13.5,
-                        pal.accent_primary,
-                        "网络信息",
-                        12.0,
-                    ))
-                    .selectable(false),
+                centered_icon_heading(
+                    ui,
+                    Icon::Globe,
+                    13.5,
+                    pal.accent_primary,
+                    "网络信息",
+                    12.0,
+                    pal.text_primary,
+                    20.0,
                 );
                 ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                     if add_square_icon_button(ui, Icon::RefreshCw, false, !modal_open)

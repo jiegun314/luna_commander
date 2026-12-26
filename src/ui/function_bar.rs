@@ -18,20 +18,23 @@ pub fn render_function_key_bar(
         .archive_location
         .is_some();
 
-    let items: [(AppAction, &str, &str); 6] = [
+    let items: [(AppAction, &str, &str, &str); 6] = [
         (
             AppAction::QuickView,
-            "F3 预览",
+            "F3",
+            "预览",
             "切换右侧预览窗口 (F3 / Fn+F3 / Ctrl+Q)",
         ),
         (
             AppAction::OpenExternal,
-            "F4 查看",
+            "F4",
+            "查看",
             "使用系统默认程序打开查看 (F4 / Fn+F4)",
         ),
         (
             AppAction::CopyOrExtract,
-            if in_archive { "F5 提取" } else { "F5 复制" },
+            "F5",
+            if in_archive { "提取" } else { "复制" },
             if in_archive {
                 "Extract selected archive items to opposite pane (F5 / Fn+F5)"
             } else {
@@ -40,17 +43,20 @@ pub fn render_function_key_bar(
         ),
         (
             AppAction::Move,
-            "F6 移动",
+            "F6",
+            "移动",
             "Move selected items to opposite pane (F6 / Fn+F6)",
         ),
         (
             AppAction::CreateDir,
-            "F7 新建文件夹",
+            "F7",
+            "新建文件夹",
             "Create a new folder in active pane (F7 / Fn+F7)",
         ),
         (
             AppAction::TrashDelete,
-            "F8 删除",
+            "F8",
+            "删除",
             "Move selected items to OS Trash / Recycle Bin (F8 / Delete)",
         ),
     ];
@@ -82,7 +88,7 @@ pub fn render_function_key_bar(
 
             let btn_height = 26.0;
             ui.columns(items.len(), |cols| {
-                for (idx, (action, label, tooltip)) in items.iter().enumerate() {
+                for (idx, (action, key_label, action_label, tooltip)) in items.iter().enumerate() {
                     let enabled = can_execute_action(state, *action, text_input_focused);
                     let is_delete = *action == AppAction::TrashDelete;
                     cols[idx].set_min_height(btn_height);
@@ -90,51 +96,153 @@ pub fn render_function_key_bar(
                     let col_w = cols[idx].available_width();
                     let btn_size = egui::vec2(col_w, btn_height);
 
-                    let btn = if is_delete {
-                        let base = pal.error_color;
-                        let (bg_idle, border_idle, fg) = if enabled {
+                    let (rect, resp) = cols[idx].allocate_exact_size(
+                        btn_size,
+                        if enabled {
+                            egui::Sense::click()
+                        } else {
+                            egui::Sense::hover()
+                        },
+                    );
+                    let resp = if enabled {
+                        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+                    } else {
+                        resp
+                    }
+                    .on_hover_text(*tooltip);
+
+                    if cols[idx].is_rect_visible(rect) {
+                        let hovered = enabled && resp.hovered();
+                        let pressed = enabled && resp.is_pointer_button_down_on();
+                        let (fill, stroke, key_fg, text_fg) = if is_delete {
+                            let base = pal.error_color;
+                            if !enabled {
+                                (
+                                    if is_dark {
+                                        egui::Color32::from_white_alpha(8)
+                                    } else {
+                                        egui::Color32::from_black_alpha(5)
+                                    },
+                                    egui::Stroke::new(0.5, pal.toolbar_divider),
+                                    pal.text_secondary.gamma_multiply(0.4),
+                                    base.gamma_multiply(0.45),
+                                )
+                            } else if pressed {
+                                (
+                                    base.gamma_multiply(0.95),
+                                    egui::Stroke::new(1.0, base),
+                                    egui::Color32::WHITE.gamma_multiply(0.85),
+                                    egui::Color32::WHITE,
+                                )
+                            } else if hovered {
+                                (
+                                    base.gamma_multiply(0.88),
+                                    egui::Stroke::new(1.0, pal.danger_hover),
+                                    egui::Color32::WHITE.gamma_multiply(0.85),
+                                    egui::Color32::WHITE,
+                                )
+                            } else {
+                                (
+                                    if is_dark {
+                                        egui::Color32::from_white_alpha(12)
+                                    } else {
+                                        egui::Color32::from_black_alpha(6)
+                                    },
+                                    egui::Stroke::new(0.5, base.gamma_multiply(0.35)),
+                                    pal.text_secondary,
+                                    if is_dark { pal.danger_hover } else { base },
+                                )
+                            }
+                        } else if !enabled {
                             (
-                                base.gamma_multiply(if is_dark { 0.22 } else { 0.14 }),
-                                base.gamma_multiply(0.65),
-                                if is_dark { pal.danger_hover } else { base },
+                                if is_dark {
+                                    egui::Color32::from_white_alpha(6)
+                                } else {
+                                    egui::Color32::from_black_alpha(4)
+                                },
+                                egui::Stroke::new(0.5, pal.toolbar_divider),
+                                pal.text_secondary.gamma_multiply(0.4),
+                                pal.text_secondary.gamma_multiply(0.45),
+                            )
+                        } else if pressed {
+                            (
+                                if is_dark {
+                                    egui::Color32::from_white_alpha(28)
+                                } else {
+                                    egui::Color32::from_black_alpha(18)
+                                },
+                                egui::Stroke::new(0.5, pal.toolbar_divider),
+                                pal.text_secondary,
+                                pal.text_primary,
+                            )
+                        } else if hovered {
+                            (
+                                if is_dark {
+                                    egui::Color32::from_white_alpha(20)
+                                } else {
+                                    egui::Color32::from_black_alpha(12)
+                                },
+                                egui::Stroke::new(0.5, pal.toolbar_divider),
+                                pal.text_secondary,
+                                pal.text_primary,
                             )
                         } else {
                             (
-                                base.gamma_multiply(0.08),
-                                base.gamma_multiply(0.25),
-                                base.gamma_multiply(0.45),
+                                if is_dark {
+                                    egui::Color32::from_white_alpha(12)
+                                } else {
+                                    egui::Color32::from_black_alpha(6)
+                                },
+                                egui::Stroke::new(0.5, pal.toolbar_divider),
+                                pal.text_secondary,
+                                pal.text_primary,
                             )
                         };
-                        let s = cols[idx].style_mut();
-                        s.visuals.widgets.inactive.weak_bg_fill = bg_idle;
-                        s.visuals.widgets.inactive.bg_fill = bg_idle;
-                        s.visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1.0, border_idle);
-                        s.visuals.widgets.hovered.weak_bg_fill =
-                            base.gamma_multiply(if is_dark { 0.36 } else { 0.24 });
-                        s.visuals.widgets.hovered.bg_fill =
-                            base.gamma_multiply(if is_dark { 0.36 } else { 0.24 });
-                        s.visuals.widgets.hovered.bg_stroke =
-                            egui::Stroke::new(1.0, pal.danger_hover);
-                        s.visuals.widgets.active.weak_bg_fill =
-                            base.gamma_multiply(if is_dark { 0.48 } else { 0.32 });
-                        s.visuals.widgets.active.bg_fill =
-                            base.gamma_multiply(if is_dark { 0.48 } else { 0.32 });
-                        s.visuals.widgets.active.bg_stroke =
-                            egui::Stroke::new(1.0, pal.danger_hover);
 
-                        egui::Button::new(egui::RichText::new(*label).color(fg).strong())
-                            .min_size(btn_size)
-                            .corner_radius(egui::CornerRadius::same(5))
-                    } else {
-                        egui::Button::new(*label)
-                            .min_size(btn_size)
-                            .corner_radius(egui::CornerRadius::same(5))
-                    };
-                    if cols[idx]
-                        .add_enabled(enabled, btn)
-                        .on_hover_text(*tooltip)
-                        .clicked()
-                    {
+                        let painter = cols[idx].painter();
+                        painter.rect(
+                            rect,
+                            egui::CornerRadius::same(6),
+                            fill,
+                            stroke,
+                            egui::StrokeKind::Inside,
+                        );
+                        let key_galley = painter.layout_no_wrap(
+                            (*key_label).to_string(),
+                            egui::FontId::proportional(11.0),
+                            key_fg,
+                        );
+                        let text_galley = painter.layout_no_wrap(
+                            (*action_label).to_string(),
+                            egui::FontId::proportional(12.5),
+                            text_fg,
+                        );
+                        let gap = 5.0;
+                        let total_w = key_galley.size().x + gap + text_galley.size().x;
+                        let start_x = rect.center().x - total_w * 0.5;
+                        let key_cy = if key_galley.mesh_bounds.is_positive() {
+                            key_galley.mesh_bounds.center().y
+                        } else {
+                            key_galley.size().y * 0.5
+                        };
+                        let text_cy = if text_galley.mesh_bounds.is_positive() {
+                            text_galley.mesh_bounds.center().y
+                        } else {
+                            text_galley.size().y * 0.5
+                        };
+                        painter.galley(
+                            egui::pos2(start_x, rect.center().y - key_cy),
+                            key_galley,
+                            key_fg,
+                        );
+                        painter.galley(
+                            egui::pos2(start_x + total_w - text_galley.size().x, rect.center().y - text_cy),
+                            text_galley,
+                            text_fg,
+                        );
+                    }
+
+                    if resp.clicked() {
                         triggered = Some(*action);
                     }
                 }

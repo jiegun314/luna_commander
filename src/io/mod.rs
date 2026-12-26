@@ -24,7 +24,7 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 /// Metadata snapshot for a single directory entry.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DirEntryInfo {
     pub name: String,
     pub path: PathBuf,
@@ -183,6 +183,17 @@ pub enum IoCommand {
         request_id: u64,
         path: PathBuf,
         settings: PreviewSettings,
+    },
+    LoadPdfPage {
+        request_id: u64,
+        path: PathBuf,
+        page: usize,
+        max_dimension: u32,
+    },
+    LoadArchivePreviewDir {
+        request_id: u64,
+        archive_path: PathBuf,
+        inner_dir: String,
     },
     BatchRename {
         pane: PaneSide,

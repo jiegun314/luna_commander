@@ -2140,8 +2140,82 @@ impl eframe::App for FileManagerApp {
             match render_preview_panel(ui, &mut self.state.preview, &self.state.preview_settings) {
                 PreviewPanelAction::None => {}
                 PreviewPanelAction::Close => self.state.preview.set_open(false),
+                PreviewPanelAction::ToggleDetached => {
+                    self.state.preview.detached = !self.state.preview.detached;
+                }
                 PreviewPanelAction::PrevImage => self.navigate_preview_image(false),
                 PreviewPanelAction::NextImage => self.navigate_preview_image(true),
+                PreviewPanelAction::SetPdfPage(page) => {
+                    if let Some((request_id, path, target_page)) =
+                        self.state.preview.request_pdf_page(page)
+                    {
+                        self.worker.send(IoCommand::LoadPdfPage {
+                            request_id,
+                            path,
+                            page: target_page,
+                            max_dimension: self
+                                .state
+                                .preview_settings
+                                .pdf_max_dimension
+                                .clamp(512, 2_048),
+                        });
+                    }
+                }
+                PreviewPanelAction::NavigateArchiveDir(inner_dir) => {
+                    if let Some((request_id, archive_path, dir)) =
+                        self.state.preview.request_archive_dir(inner_dir)
+                    {
+                        self.worker.send(IoCommand::LoadArchivePreviewDir {
+                            request_id,
+                            archive_path,
+                            inner_dir: dir,
+                        });
+                    }
+                }
+                PreviewPanelAction::ExtractArchiveEntry {
+                    archive_path,
+                    inner_dir,
+                    selected_inner_paths,
+                } => {
+                    let opp_side = self.state.active_side.opposite();
+                    let opp_tab = self.state.pane(opp_side).active_tab();
+                    if opp_tab.archive_location.is_some() {
+                        self.state.status_message =
+                            Some("对侧面板当前位于压缩包内，请先切换到普通目录再解压。".to_string());
+                    } else {
+                        let dest_dir = opp_tab.current_path.clone();
+                        let src_side = self.state.active_side;
+                        let src_tab_id = self.state.pane(src_side).active_tab().id;
+                        let count = selected_inner_paths.len().max(1);
+                        let label = if selected_inner_paths.is_empty() {
+                            format!(
+                                "Extracting {}",
+                                archive_path
+                                    .file_name()
+                                    .map(|n| n.to_string_lossy().into_owned())
+                                    .unwrap_or_else(|| "archive".to_string())
+                            )
+                        } else {
+                            format!("Extracting {} item(s)", selected_inner_paths.len())
+                        };
+                        let (task_id, cancel_flag) = self.state.tasks.insert_new(
+                            TaskKind::Extract,
+                            label,
+                            count,
+                            src_side,
+                            src_tab_id,
+                            dest_dir.clone(),
+                        );
+                        self.worker.send(IoCommand::ExtractArchive {
+                            task_id,
+                            archive_path,
+                            inner_dir,
+                            selected_inner_paths,
+                            dest_dir,
+                            cancel_flag,
+                        });
+                    }
+                }
                 PreviewPanelAction::PlayVideoFrom { start_ms } => {
                     if let Some((params, cancel_flag, frame_slot)) = self
                         .state
@@ -2176,6 +2250,83 @@ impl eframe::App for FileManagerApp {
                 i.key_pressed(egui::Key::Escape),
             )
         });
+        if let Some(drag) = self.state.preview.archive_drag.clone() {
+            if esc_pressed {
+                self.state.preview.archive_drag = None;
+            } else if pointer_down {
+                if let Some(pos) = pointer_pos {
+                    let painter = ctx.layer_painter(egui::LayerId::new(
+                        egui::Order::Tooltip,
+                        egui::Id::new("luna_archive_preview_drag_overlay"),
+                    ));
+                    let pal = crate::ui::theme::palette_with_accent(
+                        self.state.preferences.theme_mode,
+                        self.state.preferences.accent_color,
+                    );
+                    let label = format!("释放以解压: {}", drag.display_name);
+                    let galley = painter.layout_no_wrap(
+                        label,
+                        egui::FontId::proportional(12.0),
+                        pal.accent_on_primary,
+                    );
+                    let badge_size = galley.size() + egui::vec2(18.0, 8.0);
+                    let badge_rect =
+                        egui::Rect::from_min_size(pos + egui::vec2(14.0, 14.0), badge_size);
+                    painter.rect_filled(
+                        badge_rect,
+                        egui::CornerRadius::same(6),
+                        pal.accent_primary,
+                    );
+                    painter.galley(
+                        badge_rect.center() - galley.size() * 0.5,
+                        galley,
+                        pal.accent_on_primary,
+                    );
+                }
+            } else {
+                self.state.preview.archive_drag = None;
+                let last_pane_rects = ctx
+                    .data(|d| {
+                        d.get_temp::<(egui::Rect, egui::Rect)>(egui::Id::new(
+                            "luna_last_pane_rects",
+                        ))
+                    })
+                    .unwrap_or((egui::Rect::NOTHING, egui::Rect::NOTHING));
+                let target_side = pointer_pos.and_then(|pos| {
+                    if last_pane_rects.0.contains(pos) {
+                        Some(PaneSide::Left)
+                    } else if last_pane_rects.1.contains(pos) {
+                        Some(PaneSide::Right)
+                    } else {
+                        None
+                    }
+                });
+                if let Some(side) = target_side {
+                    let dest_tab = self.state.pane(side).active_tab();
+                    if dest_tab.archive_location.is_none() {
+                        let dest_dir = dest_tab.current_path.clone();
+                        let src_side = self.state.active_side;
+                        let src_tab_id = self.state.pane(src_side).active_tab().id;
+                        let (task_id, cancel_flag) = self.state.tasks.insert_new(
+                            TaskKind::Extract,
+                            format!("Extracting {}", drag.display_name),
+                            1,
+                            src_side,
+                            src_tab_id,
+                            dest_dir.clone(),
+                        );
+                        self.worker.send(IoCommand::ExtractArchive {
+                            task_id,
+                            archive_path: drag.archive_path,
+                            inner_dir: drag.inner_dir,
+                            selected_inner_paths: vec![drag.inner_path],
+                            dest_dir,
+                            cancel_flag,
+                        });
+                    }
+                }
+            }
+        }
         if modal_open || esc_pressed {
             self.state.drag_drop = None;
         } else if let Some(drag) = &mut self.state.drag_drop {
@@ -2254,58 +2405,56 @@ impl eframe::App for FileManagerApp {
             // they are never pushed underneath `function_key_bar`.
             let mut restart_prepared = None;
             let central_bg = ui.visuals().panel_fill;
-            egui::Panel::bottom("luna_central_status_bar")
-                .show_separator_line(false)
-                .frame(
-                    egui::Frame::new()
-                        .fill(central_bg)
-                        .inner_margin(egui::Margin {
-                            left: 0,
-                            right: 0,
-                            top: 6,
-                            bottom: 0,
-                        }),
-                )
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().interact_size.y = 20.0;
-                        if let Some(msg) = self.state.status_message.clone() {
-                            ui.colored_label(egui::Color32::from_rgb(220, 100, 100), msg);
-                            if ui.small_button("Dismiss").clicked() {
-                                self.state.status_message = None;
-                            }
-                        }
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let mut open = self.state.preview.is_open;
-                            if ui
-                                .toggle_value(&mut open, "Preview (F3)")
-                                .on_hover_text("Toggle Quick View / Preview panel (F3 / Ctrl+Q)")
-                                .changed()
-                            {
-                                self.state.preview.set_open(open);
+            let has_status_notice = self.state.status_message.is_some()
+                || matches!(self.state.update_status, UpdateStatus::ReadyToInstall(_));
+            if has_status_notice {
+                egui::Panel::bottom("luna_central_status_bar")
+                    .show_separator_line(false)
+                    .frame(
+                        egui::Frame::new()
+                            .fill(central_bg)
+                            .inner_margin(egui::Margin {
+                                left: 0,
+                                right: 0,
+                                top: 6,
+                                bottom: 0,
+                            }),
+                    )
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().interact_size.y = 20.0;
+                            if let Some(msg) = self.state.status_message.clone() {
+                                ui.colored_label(egui::Color32::from_rgb(220, 100, 100), msg);
+                                if ui.small_button("Dismiss").clicked() {
+                                    self.state.status_message = None;
+                                }
                             }
                             if let UpdateStatus::ReadyToInstall(ref prepared) =
                                 self.state.update_status
                             {
-                                ui.add_space(10.0);
-                                if ui
-                                    .small_button("立即重启更新")
-                                    .on_hover_text(format!(
-                                        "新版本 v{} 已静默下载就绪，点击重启并应用更新",
-                                        prepared.version
-                                    ))
-                                    .clicked()
-                                {
-                                    restart_prepared = Some(prepared.clone());
-                                }
-                                ui.colored_label(
-                                    egui::Color32::from_rgb(46, 160, 67),
-                                    format!("新版本 v{} 已就绪", prepared.version),
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if ui
+                                            .small_button("立即重启更新")
+                                            .on_hover_text(format!(
+                                                "新版本 v{} 已静默下载就绪，点击重启并应用更新",
+                                                prepared.version
+                                            ))
+                                            .clicked()
+                                        {
+                                            restart_prepared = Some(prepared.clone());
+                                        }
+                                        ui.colored_label(
+                                            egui::Color32::from_rgb(46, 160, 67),
+                                            format!("新版本 v{} 已就绪", prepared.version),
+                                        );
+                                    },
                                 );
                             }
                         });
                     });
-                });
+            }
 
             if !self.state.tasks.is_empty() {
                 egui::Panel::bottom("luna_central_task_bar")
@@ -2460,6 +2609,12 @@ impl eframe::App for FileManagerApp {
                         },
                     );
                     right_pane_rect = right_resp.response.rect;
+                    ctx.data_mut(|d| {
+                        d.insert_temp(
+                            egui::Id::new("luna_last_pane_rects"),
+                            (left_pane_rect, right_pane_rect),
+                        );
+                    });
                 },
             );
 

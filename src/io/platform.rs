@@ -162,25 +162,71 @@ pub fn build_sidebar_sections() -> SidebarSections {
     }
 }
 
+/// Opens a file path or URL on Windows via `ShellExecuteW` so no console/PowerShell/Terminal
+/// window ever flashes on launch (unlike spawning `cmd.exe /C start`).
+#[cfg(target_os = "windows")]
+fn shell_execute_open(target: &std::ffi::OsStr) -> Result<(), String> {
+    use std::ffi::c_void;
+    use std::os::windows::ffi::OsStrExt;
+
+    const SW_SHOWNORMAL: i32 = 1;
+
+    #[link(name = "shell32")]
+    unsafe extern "system" {
+        fn ShellExecuteW(
+            hwnd: *mut c_void,
+            lp_operation: *const u16,
+            lp_file: *const u16,
+            lp_parameters: *const u16,
+            lp_directory: *const u16,
+            n_show_cmd: i32,
+        ) -> isize;
+    }
+
+    let op: Vec<u16> = "open".encode_utf16().chain(std::iter::once(0)).collect();
+    let file: Vec<u16> = target.encode_wide().chain(std::iter::once(0)).collect();
+    let result = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            op.as_ptr(),
+            file.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    if result > 32 {
+        Ok(())
+    } else {
+        Err(format!("ShellExecuteW failed with code {result}"))
+    }
+}
+
 /// Opens a file using the operating system's default application handler.
 pub fn open_with_system(path: &Path) -> Result<(), String> {
     #[cfg(target_os = "macos")]
-    let status = std::process::Command::new("/usr/bin/open")
-        .arg(path)
-        .spawn();
+    {
+        std::process::Command::new("/usr/bin/open")
+            .arg(path)
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| format!("Failed to open '{}': {e}", path.display()))
+    }
 
     #[cfg(target_os = "windows")]
-    let status = std::process::Command::new("cmd")
-        .args(["/C", "start", ""])
-        .arg(path)
-        .spawn();
+    {
+        shell_execute_open(path.as_os_str())
+            .map_err(|e| format!("Failed to open '{}': {e}", path.display()))
+    }
 
     #[cfg(all(unix, not(target_os = "macos")))]
-    let status = std::process::Command::new("xdg-open").arg(path).spawn();
-
-    status
-        .map(|_| ())
-        .map_err(|e| format!("Failed to open '{}': {e}", path.display()))
+    {
+        std::process::Command::new("xdg-open")
+            .arg(path)
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| format!("Failed to open '{}': {e}", path.display()))
+    }
 }
 
 /// Opens an OS terminal emulator rooted at `dir`.
@@ -258,22 +304,28 @@ pub fn open_url(url: &str) -> Result<(), String> {
     }
 
     #[cfg(target_os = "macos")]
-    let status = std::process::Command::new("/usr/bin/open")
-        .arg(url)
-        .spawn();
+    {
+        std::process::Command::new("/usr/bin/open")
+            .arg(url)
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| format!("Failed to open URL '{url}': {e}"))
+    }
 
     #[cfg(target_os = "windows")]
-    let status = std::process::Command::new("cmd")
-        .args(["/C", "start", ""])
-        .arg(url)
-        .spawn();
+    {
+        shell_execute_open(std::ffi::OsStr::new(url))
+            .map_err(|e| format!("Failed to open URL '{url}': {e}"))
+    }
 
     #[cfg(all(unix, not(target_os = "macos")))]
-    let status = std::process::Command::new("xdg-open").arg(url).spawn();
-
-    status
-        .map(|_| ())
-        .map_err(|e| format!("Failed to open URL '{url}': {e}"))
+    {
+        std::process::Command::new("xdg-open")
+            .arg(url)
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| format!("Failed to open URL '{url}': {e}"))
+    }
 }
 
 /// Returns the user's Downloads directory (falling back to temp dir if unavailable).

@@ -253,6 +253,13 @@ pub struct PreviewSettings {
     pub video_max_dimension: u32,
     pub video_target_fps: u32,
     pub ffmpeg_custom_dir: String,
+
+    // Module 5: PDF preview
+    pub pdf_enabled: bool,
+    pub pdf_max_dimension: u32,
+
+    // Module 6: Archive preview
+    pub archive_enabled: bool,
 }
 
 impl Default for PreviewSettings {
@@ -280,6 +287,11 @@ impl Default for PreviewSettings {
             video_max_dimension: 640,
             video_target_fps: 20,
             ffmpeg_custom_dir: String::new(),
+
+            pdf_enabled: true,
+            pdf_max_dimension: 1_600,
+
+            archive_enabled: true,
         }
     }
 }
@@ -309,6 +321,11 @@ impl PreviewSettings {
             video_max_dimension: self.video_max_dimension.clamp(320, 1_280),
             video_target_fps: self.video_target_fps.clamp(8, 30),
             ffmpeg_custom_dir: self.ffmpeg_custom_dir.trim().to_string(),
+
+            pdf_enabled: self.pdf_enabled,
+            pdf_max_dimension: self.pdf_max_dimension.clamp(512, 2_048),
+
+            archive_enabled: self.archive_enabled,
         }
     }
 

@@ -84,8 +84,131 @@ pub fn is_supported_image_extension(path: &Path) -> bool {
     };
     matches!(
         ext.to_ascii_lowercase().as_str(),
-        "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "ico"
+        // Pure-Rust cross-platform decoded by `image` crate
+        "png"
+            | "jpg"
+            | "jpeg"
+            | "gif"
+            | "webp"
+            | "bmp"
+            | "ico"
+            | "tga"
+            | "ppm"
+            | "pgm"
+            | "pbm"
+            | "pnm"
+            | "hdr"
+            // System-decoded formats (macOS native `sips`, Windows/Linux `magick` fallback)
+            | "heic"
+            | "heif"
+            | "avif"
+            | "tif"
+            | "tiff"
+            | "psd"
+            | "dng"
+            | "cr2"
+            | "nef"
+            | "arw"
     )
+}
+
+fn is_system_decoded_image_extension(path: &Path) -> bool {
+    let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+        return false;
+    };
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "heic" | "heif" | "avif" | "tif" | "tiff" | "psd" | "dng" | "cr2" | "nef" | "arw"
+    )
+}
+
+struct ImageStageTempDir(std::path::PathBuf);
+impl ImageStageTempDir {
+    fn create() -> std::io::Result<Self> {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!(
+            "luna_img_stage_{}_{}",
+            std::process::id(),
+            nanos
+        ));
+        std::fs::create_dir_all(&dir)?;
+        Ok(Self(dir))
+    }
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+impl Drop for ImageStageTempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn decode_via_system_tool(
+    path: &Path,
+    max_dimension: u32,
+) -> Result<(image::DynamicImage, bool), String> {
+    let stage =
+        ImageStageTempDir::create().map_err(|e| format!("无法创建图片解码临时目录: {e}"))?;
+    let out_png = stage.path().join("decoded.png");
+    let max_dim_str = max_dimension.clamp(256, 4_096).to_string();
+
+    #[cfg(target_os = "macos")]
+    {
+        let sips = if Path::new("/usr/bin/sips").is_file() {
+            "/usr/bin/sips"
+        } else {
+            "sips"
+        };
+        let output = std::process::Command::new(sips)
+            .args(["-s", "format", "png", "-Z", &max_dim_str, "--out"])
+            .arg(&out_png)
+            .arg(path)
+            .output()
+            .map_err(|e| format!("无法调用系统 sips 解码图片: {e}"))?;
+        if !output.status.success() || !out_png.is_file() {
+            let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+            return Err(if stderr.is_empty() {
+                format!("系统无法解码图片 '{}'", path.display())
+            } else {
+                format!("系统解码图片失败: {stderr}")
+            });
+        }
+        let img = image::open(&out_png).map_err(|e| format!("读取解码结果失败: {e}"))?;
+        Ok((img, true))
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        let mut cmd = std::process::Command::new("magick");
+        cmd.arg(path)
+            .args([
+                "-auto-orient",
+                "-resize",
+                &format!("{max_dim_str}x{max_dim_str}>"),
+            ])
+            .arg(&out_png);
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+        let output = cmd.output().map_err(|_| {
+            "当前系统未安装 HEIC/RAW 解码工具（可安装 ImageMagick 后内嵌预览，或使用系统默认程序打开）".to_string()
+        })?;
+        if !output.status.success() || !out_png.is_file() {
+            return Err(format!(
+                "无法解码图片 '{}'（可安装 ImageMagick 或使用系统默认程序打开）",
+                path.display()
+            ));
+        }
+        let img = image::open(&out_png).map_err(|e| format!("读取解码结果失败: {e}"))?;
+        Ok((img, true))
+    }
 }
 
 #[cfg(test)]
@@ -133,44 +256,69 @@ pub fn load_image_preview_with_options(
         ));
     }
 
-    let mut reader = match ImageReader::new(Cursor::new(&buf)).with_guessed_format() {
-        Ok(r) => r,
-        Err(e) => {
-            return PreviewContent::Error(format!(
-                "Cannot detect image format '{}': {e}",
-                path.display()
-            ));
+    let use_system_decoder = is_system_decoded_image_extension(path);
+    let (decoded, already_oriented) = if use_system_decoder {
+        match decode_via_system_tool(path, max_dimension) {
+            Ok(pair) => pair,
+            Err(msg) => return PreviewContent::Error(msg),
         }
+    } else {
+        let mut reader = match ImageReader::new(Cursor::new(&buf)).with_guessed_format() {
+            Ok(r) => r,
+            Err(e) => {
+                return PreviewContent::Error(format!(
+                    "Cannot detect image format '{}': {e}",
+                    path.display()
+                ));
+            }
+        };
+
+        if reader.format().is_none()
+            && let Ok(fmt) = ImageFormat::from_path(path)
+        {
+            reader.set_format(fmt);
+        }
+
+        let mut limits = Limits::default();
+        limits.max_alloc = Some(MAX_DECODED_IMAGE_ALLOC_BYTES);
+        reader.limits(limits);
+
+        let img = match reader.decode() {
+            Ok(img) => img,
+            Err(e) => {
+                return PreviewContent::Error(format!(
+                    "Failed to decode image '{}': {e}",
+                    path.display()
+                ));
+            }
+        };
+        (img, false)
     };
 
-    if reader.format().is_none()
-        && let Ok(fmt) = ImageFormat::from_path(path)
-    {
-        reader.set_format(fmt);
-    }
-
-    let detected_format = reader.format();
+    let detected_format = if use_system_decoder {
+        None
+    } else {
+        ImageReader::new(Cursor::new(&buf))
+            .with_guessed_format()
+            .ok()
+            .and_then(|r| r.format())
+    };
     let parsed_meta = if auto_orient || show_exif {
-        extract_image_metadata(&buf, detected_format)
+        let mut meta = extract_image_metadata(&buf, detected_format);
+        if meta.is_none()
+            && let Some(ext) = path.extension().and_then(|e| e.to_str())
+        {
+            meta = Some(ImageMetadata {
+                format: Some(ext.to_ascii_uppercase()),
+                ..Default::default()
+            });
+        }
+        meta
     } else {
         None
     };
 
-    let mut limits = Limits::default();
-    limits.max_alloc = Some(MAX_DECODED_IMAGE_ALLOC_BYTES);
-    reader.limits(limits);
-
-    let decoded = match reader.decode() {
-        Ok(img) => img,
-        Err(e) => {
-            return PreviewContent::Error(format!(
-                "Failed to decode image '{}': {e}",
-                path.display()
-            ));
-        }
-    };
-
-    let oriented = if auto_orient {
+    let oriented = if auto_orient && !already_oriented {
         let orientation = parsed_meta.as_ref().and_then(|m| m.orientation);
         apply_exif_orientation(decoded, orientation)
     } else {

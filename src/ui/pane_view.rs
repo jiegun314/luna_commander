@@ -100,26 +100,39 @@ pub fn render_pane(
     let mut hovered_folder_drop: Option<(egui::Rect, PathBuf, String)> = None;
 
     let border_color = if is_active {
-        pal.active_border.gamma_multiply(0.85)
+        pal.active_border.gamma_multiply(0.55)
     } else {
         pal.inactive_border
     };
-    let border_width = if is_active { 1.5 } else { 1.0 };
+    let border_width = 1.0;
     let pane_fill = if is_active {
         pal.pane_bg
     } else {
         pal.inactive_pane_bg
     };
 
-    let frame_resp = egui::Frame::group(ui.style())
-        .fill(pane_fill)
-        .stroke(Stroke::new(border_width, border_color))
-        .corner_radius(6.0)
-        .inner_margin(egui::Margin::same(8))
+    let is_dark = cfg.theme_mode == ThemeMode::Dark;
+    let body_bg_slot_holder: std::cell::Cell<Option<egui::layers::ShapeIdx>> =
+        std::cell::Cell::new(None);
+    let active_tab_rect_holder: std::cell::Cell<Option<egui::Rect>> = std::cell::Cell::new(None);
+    let baseline_y_holder: std::cell::Cell<f32> = std::cell::Cell::new(0.0);
+
+    let frame_resp = egui::Frame::new()
+        .fill(egui::Color32::TRANSPARENT)
+        .stroke(Stroke::NONE)
+        .inner_margin(egui::Margin {
+            left: 8,
+            right: 8,
+            top: 0,
+            bottom: 8,
+        })
         .show(ui, |ui| {
             ui.set_min_size(ui.available_size());
+            body_bg_slot_holder.set(Some(ui.painter().add(egui::Shape::Noop)));
 
-            // Per-pane independent horizontal scrollable tab bar
+            // Per-pane independent compact folder-tab bar (pane outline traces active tab)
+            const TAB_HEIGHT: f32 = 22.0;
+
             let active_tab_idx = pane.active_tab;
             let tab_summaries: Vec<(String, String, bool, TabLockMode, bool)> = pane
                 .tabs
@@ -139,12 +152,34 @@ pub fn render_pane(
                 })
                 .collect();
 
-            crate::ui::centered_row(ui, 26.0, |ui| {
-                egui::ScrollArea::horizontal()
+            let mut active_tab_rect: Option<egui::Rect> = None;
+            let active_tab_corners = egui::CornerRadius {
+                nw: 5,
+                ne: 5,
+                sw: 0,
+                se: 0,
+            };
+            let inactive_tab_corners = egui::CornerRadius {
+                nw: 4,
+                ne: 4,
+                sw: 0,
+                se: 0,
+            };
+            let inactive_tab_bg = egui::Color32::TRANSPARENT;
+            let inactive_tab_hover_bg = if is_dark {
+                egui::Color32::from_white_alpha(18)
+            } else {
+                egui::Color32::from_black_alpha(14)
+            };
+
+            let scroll_max_width = (ui.available_width() - 26.0).max(60.0);
+            let tab_row_resp = crate::ui::centered_row(ui, TAB_HEIGHT, |ui| {
+                let scroll_out = egui::ScrollArea::horizontal()
                     .id_salt(("pane_tabs", side))
-                    .max_width((ui.available_width() - 32.0).max(60.0))
+                    .max_width(scroll_max_width)
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 2.0;
                             for (idx, (title, full_path, has_filter, lock_mode, can_return_locked)) in
                                 tab_summaries.iter().enumerate()
                             {
@@ -162,32 +197,25 @@ pub fn render_pane(
                                         format!("{full_path}\n[已锁定（允许目录变更）]")
                                     }
                                 };
-                                let (fill, stroke, text_color) = if selected {
-                                    (
-                                        pal.ghost_btn_toggled_bg,
-                                        Stroke::new(1.0, pal.ghost_btn_toggled_stroke),
-                                        pal.active_border,
-                                    )
+                                let (fill, corners, text_color) = if selected {
+                                    (pane_fill, active_tab_corners, pal.text_primary)
                                 } else {
-                                    (
-                                        pal.ghost_btn_inactive_bg,
-                                        Stroke::NONE,
-                                        pal.text_secondary,
-                                    )
+                                    (inactive_tab_bg, inactive_tab_corners, pal.text_secondary)
                                 };
                                 let tab_frame = egui::Frame::new()
                                     .fill(fill)
-                                    .stroke(stroke)
-                                    .corner_radius(6.0)
-                                    .inner_margin(egui::Margin::symmetric(8, 2))
+                                    .stroke(Stroke::NONE)
+                                    .corner_radius(corners)
+                                    .inner_margin(egui::Margin::symmetric(8, 0))
                                     .show(ui, |ui| {
+                                        ui.set_height(TAB_HEIGHT);
                                         ui.horizontal(|ui| {
                                             ui.spacing_mut().item_spacing.x = 4.0;
                                             match lock_mode {
                                                 TabLockMode::Locked => {
                                                     ui.add(
                                                         egui::Label::new(
-                                                            icon_rich_text(Icon::Lock, 12.5)
+                                                            icon_rich_text(Icon::Lock, 11.0)
                                                                 .color(text_color),
                                                         )
                                                         .selectable(false),
@@ -196,7 +224,7 @@ pub fn render_pane(
                                                 TabLockMode::LockedAllowChange => {
                                                     ui.add(
                                                         egui::Label::new(
-                                                            icon_rich_text(Icon::LockOpen, 12.5)
+                                                            icon_rich_text(Icon::LockOpen, 11.0)
                                                                 .color(text_color),
                                                         )
                                                         .selectable(false),
@@ -204,7 +232,8 @@ pub fn render_pane(
                                                 }
                                                 TabLockMode::Unlocked => {}
                                             }
-                                            let mut title_rt = RichText::new(label).color(text_color);
+                                            let mut title_rt =
+                                                RichText::new(label).size(12.0).color(text_color);
                                             if selected {
                                                 title_rt = title_rt.strong();
                                             }
@@ -212,7 +241,7 @@ pub fn render_pane(
                                                 .add(
                                                     egui::Button::new(title_rt)
                                                         .frame(false)
-                                                        .min_size(egui::vec2(0.0, 20.0)),
+                                                        .min_size(egui::vec2(0.0, TAB_HEIGHT)),
                                                 )
                                                 .on_hover_text(tooltip);
                                             if tab_resp.clicked() {
@@ -286,14 +315,25 @@ pub fn render_pane(
                                                 }
                                             });
                                             if !is_locked {
+                                                let tab_hover_id =
+                                                    egui::Id::new(("tab_hovered", side, idx));
+                                                let was_hovered = ui
+                                                    .ctx()
+                                                    .data(|d| d.get_temp::<bool>(tab_hover_id))
+                                                    .unwrap_or(false);
+                                                let close_color = if selected || was_hovered {
+                                                    text_color.gamma_multiply(0.85)
+                                                } else {
+                                                    egui::Color32::TRANSPARENT
+                                                };
                                                 let close_resp = ui
                                                     .add(
                                                         egui::Button::new(
-                                                            icon_rich_text(Icon::X, 13.0)
-                                                                .color(text_color),
+                                                            icon_rich_text(Icon::X, 11.5)
+                                                                .color(close_color),
                                                         )
                                                         .frame(false)
-                                                        .min_size(egui::vec2(18.0, 18.0)),
+                                                        .min_size(egui::vec2(14.0, 14.0)),
                                                     )
                                                     .on_hover_text("Close tab (Cmd/Ctrl+W)");
                                                 if close_resp.clicked() {
@@ -303,44 +343,47 @@ pub fn render_pane(
                                             }
                                         });
                                     });
-                                if !selected && tab_frame.response.hovered() {
+                                let tab_rect = tab_frame.response.rect;
+                                let is_hovered_now = tab_frame.response.hovered();
+                                ui.ctx().data_mut(|d| {
+                                    d.insert_temp(
+                                        egui::Id::new(("tab_hovered", side, idx)),
+                                        is_hovered_now,
+                                    );
+                                });
+                                if selected {
+                                    active_tab_rect = Some(tab_rect);
+                                } else if is_hovered_now {
                                     ui.painter().rect_filled(
-                                        tab_frame.response.rect,
-                                        egui::CornerRadius::same(6),
-                                        pal.ghost_btn_hover_bg,
+                                        tab_rect,
+                                        inactive_tab_corners,
+                                        inactive_tab_hover_bg,
                                     );
                                 }
                             }
                         });
                     });
+                if let Some(r) = active_tab_rect {
+                    let clipped = r.intersect(scroll_out.inner_rect);
+                    active_tab_rect = if clipped.width() > 1.0 {
+                        Some(clipped)
+                    } else {
+                        None
+                    };
+                }
 
-                if ghost_icon_button(
-                    ui,
-                    cfg.theme_mode,
-                    Icon::Plus,
-                    COMPACT_ICON_BUTTON_SIZE,
-                    false,
-                    true,
-                )
-                .on_hover_text("New tab (Cmd/Ctrl+T)")
-                .clicked()
+                if ghost_icon_button(ui, cfg.theme_mode, Icon::Plus, 20.0, false, true)
+                    .on_hover_text("New tab (Cmd/Ctrl+T)")
+                    .clicked()
                 {
                     actions.push(PaneViewAction::FocusPane(side));
                     actions.push(PaneViewAction::NewTab(side));
                 }
             });
 
-            ui.add_space(2.0);
-            let (tab_sep_rect, _) =
-                ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), egui::Sense::hover());
-            if ui.is_rect_visible(tab_sep_rect) {
-                ui.painter().hline(
-                    tab_sep_rect.x_range(),
-                    tab_sep_rect.center().y,
-                    egui::Stroke::new(1.0, pal.toolbar_divider),
-                );
-            }
-            ui.add_space(3.0);
+            baseline_y_holder.set(tab_row_resp.response.rect.max.y);
+            active_tab_rect_holder.set(active_tab_rect);
+            ui.add_space(6.0);
 
             let tab = pane.active_tab_mut();
 
@@ -842,6 +885,8 @@ pub fn render_pane(
                                 let is_cursor = row_idx == cursor_index;
 
                                 let Some(entry) = tab.visible_entry(row_idx) else {
+                                    // Never highlight empty filler rows on mouse hover.
+                                    row.set_hovered(false);
                                     row.col(|_| {});
                                     row.col(|_| {});
                                     row.col(|_| {});
@@ -972,7 +1017,9 @@ pub fn render_pane(
                                             ui.add(
                                                 egui::Label::new(
                                                     RichText::new(&entry_size)
-                                                        .size(font_size)
+                                                        .font(egui::FontId::monospace(
+                                                            (font_size - 0.5).max(10.0),
+                                                        ))
                                                         .color(text_color),
                                                 )
                                                 .truncate()
@@ -990,7 +1037,9 @@ pub fn render_pane(
                                             ui.add(
                                                 egui::Label::new(
                                                     RichText::new(&entry_modified)
-                                                        .size(font_size)
+                                                        .font(egui::FontId::monospace(
+                                                            (font_size - 0.5).max(10.0),
+                                                        ))
                                                         .color(text_color),
                                                 )
                                                 .truncate()
@@ -1404,15 +1453,53 @@ pub fn render_pane(
             });
         });
 
-    if is_active {
-        let r = frame_resp.response.rect;
-        let accent_bar = egui::Rect::from_min_max(
-            egui::pos2(r.left() + 6.0, r.top()),
-            egui::pos2(r.right() - 6.0, r.top() + 2.0),
+    let pane_rect = frame_resp.response.rect;
+    let baseline_y = baseline_y_holder.get().max(pane_rect.top());
+    let body_rect = egui::Rect::from_min_max(egui::pos2(pane_rect.left(), baseline_y), pane_rect.max);
+    let active_tab_rect = active_tab_rect_holder.get();
+    let flush_left = active_tab_rect.is_some_and(|t| t.min.x - body_rect.min.x < 4.0);
+    let flush_right = active_tab_rect.is_some_and(|t| body_rect.max.x - t.max.x < 4.0);
+    let body_corners = egui::CornerRadius {
+        nw: if flush_left { 0 } else { 6 },
+        ne: if flush_right { 0 } else { 6 },
+        sw: 6,
+        se: 6,
+    };
+    if let Some(slot) = body_bg_slot_holder.get() {
+        ui.painter().set(
+            slot,
+            egui::Shape::Rect(egui::epaint::RectShape::filled(
+                body_rect,
+                body_corners,
+                pane_fill,
+            )),
         );
-        ui.painter()
-            .rect_filled(accent_bar, egui::CornerRadius::same(1), pal.active_border);
     }
+    // Draw single continuous contour tracing along the active tab and pane body
+    let contour_stroke = Stroke::new(border_width, border_color);
+    let inset = border_width * 0.5;
+    let contour_body = body_rect.shrink(inset);
+    let contour_tab = active_tab_rect.map(|t| {
+        let clamped_l = t.min.x.max(contour_body.min.x);
+        let clamped_r = t.max.x.min(contour_body.max.x);
+        egui::Rect::from_min_max(
+            egui::pos2(clamped_l, t.min.y + inset),
+            egui::pos2(clamped_r, contour_body.min.y),
+        )
+    });
+    if let Some(tab) = contour_tab
+        && tab.width() > 2.0
+    {
+        ui.painter().hline(
+            (tab.min.x + 1.0)..=(tab.max.x - 1.0),
+            baseline_y,
+            Stroke::new(2.0, pane_fill),
+        );
+    }
+    let contour_pts = build_folder_tab_contour(contour_body, contour_tab, 5.0);
+    ui.painter().add(egui::Shape::Path(
+        egui::epaint::PathShape::closed_line(contour_pts, contour_stroke),
+    ));
 
     if let Some((folder_rect, dir, folder_name)) = hovered_folder_drop {
         let painter = ui.painter();
@@ -1436,19 +1523,19 @@ pub fn render_pane(
         && drag.active
         && side != drag.source_pane
         && pane.active_tab().archive_location.is_none()
-        && pointer_pos.is_some_and(|p| frame_resp.response.rect.contains(p))
+        && pointer_pos.is_some_and(|p| body_rect.contains(p))
         && is_valid_drop_target(&drag.items, &pane.active_tab().current_path)
     {
-        let r = frame_resp.response.rect;
+        let r = body_rect;
         let painter = ui.painter();
         painter.rect_filled(
             r,
-            egui::CornerRadius::same(6),
+            body_corners,
             pal.accent_primary.gamma_multiply(0.06),
         );
         painter.rect_stroke(
             r,
-            egui::CornerRadius::same(6),
+            body_corners,
             Stroke::new(2.0, pal.accent_primary),
             egui::StrokeKind::Inside,
         );
@@ -1476,6 +1563,103 @@ pub fn render_pane(
     }
 
     actions
+}
+
+fn push_quarter_arc(
+    pts: &mut Vec<egui::Pos2>,
+    center: egui::Pos2,
+    radius: f32,
+    start_angle: f32,
+    end_angle: f32,
+) {
+    const SEGMENTS: usize = 5;
+    for i in 0..=SEGMENTS {
+        let t = i as f32 / SEGMENTS as f32;
+        let angle = start_angle + (end_angle - start_angle) * t;
+        pts.push(egui::pos2(
+            center.x + radius * angle.cos(),
+            center.y + radius * angle.sin(),
+        ));
+    }
+}
+
+/// Builds a single closed clockwise contour tracing along `body` and rising around `active_tab`.
+fn build_folder_tab_contour(
+    body: egui::Rect,
+    active_tab: Option<egui::Rect>,
+    radius: f32,
+) -> Vec<egui::Pos2> {
+    let mut pts = Vec::with_capacity(40);
+    let bx0 = body.min.x;
+    let bx1 = body.max.x;
+    let by0 = body.min.y;
+    let by1 = body.max.y;
+    let r = radius
+        .min((bx1 - bx0) * 0.25)
+        .min((by1 - by0) * 0.25)
+        .max(0.0);
+    let frac_pi_2 = std::f32::consts::FRAC_PI_2;
+    let pi = std::f32::consts::PI;
+
+    if let Some(tab) = active_tab
+        && tab.width() > 2.0
+    {
+        let tx0 = tab.min.x.max(bx0);
+        let tx1 = tab.max.x.min(bx1);
+        let ty0 = tab.min.y;
+        let tab_r = radius
+            .min((tx1 - tx0) * 0.25)
+            .min((by0 - ty0) * 0.5)
+            .max(0.0);
+        let flush_left = tx0 - bx0 < 4.0;
+        let flush_right = bx1 - tx1 < 4.0;
+
+        if flush_left {
+            // Left wall goes straight up to the active tab's top-left corner
+            push_quarter_arc(&mut pts, egui::pos2(bx0 + tab_r, ty0 + tab_r), tab_r, pi, 1.5 * pi);
+        } else {
+            // Body top-left corner, then step right and up onto active tab
+            push_quarter_arc(&mut pts, egui::pos2(bx0 + r, by0 + r), r, pi, 1.5 * pi);
+            pts.push(egui::pos2(tx0, by0));
+            push_quarter_arc(&mut pts, egui::pos2(tx0 + tab_r, ty0 + tab_r), tab_r, pi, 1.5 * pi);
+        }
+
+        if flush_right {
+            // Active tab top-right corner drops straight down body right wall
+            push_quarter_arc(
+                &mut pts,
+                egui::pos2(bx1 - tab_r, ty0 + tab_r),
+                tab_r,
+                1.5 * pi,
+                2.0 * pi,
+            );
+        } else {
+            // Active tab top-right corner, step down to body top edge, then body top-right corner
+            push_quarter_arc(
+                &mut pts,
+                egui::pos2(tx1 - tab_r, ty0 + tab_r),
+                tab_r,
+                1.5 * pi,
+                2.0 * pi,
+            );
+            pts.push(egui::pos2(tx1, by0));
+            push_quarter_arc(
+                &mut pts,
+                egui::pos2(bx1 - r, by0 + r),
+                r,
+                1.5 * pi,
+                2.0 * pi,
+            );
+        }
+    } else {
+        push_quarter_arc(&mut pts, egui::pos2(bx0 + r, by0 + r), r, pi, 1.5 * pi);
+        push_quarter_arc(&mut pts, egui::pos2(bx1 - r, by0 + r), r, 1.5 * pi, 2.0 * pi);
+    }
+
+    // Bottom-right and bottom-left corners of body
+    push_quarter_arc(&mut pts, egui::pos2(bx1 - r, by1 - r), r, 0.0, frac_pi_2);
+    push_quarter_arc(&mut pts, egui::pos2(bx0 + r, by1 - r), r, frac_pi_2, pi);
+    pts
 }
 
 fn context_menu_action(
@@ -1533,14 +1717,23 @@ fn sort_header_button(
     column: SortColumn,
     sort_order: crate::state::pane::SortOrder,
 ) -> bool {
-    let label = if sort_order.column == column {
+    let is_sorted = sort_order.column == column;
+    let label = if is_sorted {
         let arrow = if sort_order.ascending { "▲" } else { "▼" };
         format!("{title} {arrow}")
     } else {
         title.to_string()
     };
-    ui.add(egui::Button::new(RichText::new(label).strong()).frame(false))
-        .clicked()
+    let color = if is_sorted {
+        ui.visuals().text_color()
+    } else {
+        ui.visuals().weak_text_color()
+    };
+    let mut rt = RichText::new(label).size(12.0).color(color);
+    if is_sorted {
+        rt = rt.strong();
+    }
+    ui.add(egui::Button::new(rt).frame(false)).clicked()
 }
 
 fn format_entry_name(entry: &DirEntryInfo) -> String {

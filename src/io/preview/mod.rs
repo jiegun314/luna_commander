@@ -1,6 +1,7 @@
 pub mod audio;
 pub mod image;
 pub mod markdown;
+pub mod pdf;
 pub mod video;
 
 pub use audio::{
@@ -11,6 +12,7 @@ pub use image::{
     AnimationFrame, ImageMetadata, is_supported_image_extension, load_image_preview_with_options,
 };
 pub use markdown::{is_supported_markdown_extension, load_markdown_preview};
+pub use pdf::{is_supported_pdf_extension, load_pdf_preview};
 pub use video::{
     DEFAULT_VIDEO_PREVIEW_MAX_WIDTH, VideoFrameSlot, VideoMetadata, VideoPlaybackParams,
     VideoPoster, is_video_file, load_video_preview_with_options, probe_ffmpeg_status,
@@ -80,6 +82,23 @@ pub enum PreviewContent {
         poster: Option<VideoPoster>,
         note: Option<String>,
     },
+    Pdf {
+        file_size: u64,
+        page: usize,
+        page_count: usize,
+        width: u32,
+        height: u32,
+        page_width_pt: u32,
+        page_height_pt: u32,
+        rgba: Vec<u8>,
+        note: Option<String>,
+    },
+    Archive {
+        archive_path: PathBuf,
+        inner_dir: String,
+        file_size: u64,
+        entries: Vec<crate::io::DirEntryInfo>,
+    },
     Binary {
         file_size: u64,
         header_hex_dump: String,
@@ -91,6 +110,19 @@ pub enum PreviewContent {
 #[cfg(test)]
 pub fn load_preview(path: &Path, max_bytes: usize, max_lines: usize) -> PreviewContent {
     load_preview_impl(path, max_bytes, max_lines, &PreviewSettings::default())
+}
+
+/// Safely loads one directory level inside a `.zip` / `.tar.gz` / `.tgz` archive for preview.
+pub fn load_archive_preview_dir(path: &Path, inner_dir: &str, file_size: u64) -> PreviewContent {
+    match crate::io::archive::read_archive_dir(path, inner_dir) {
+        Ok(entries) => PreviewContent::Archive {
+            archive_path: path.to_path_buf(),
+            inner_dir: inner_dir.to_string(),
+            file_size,
+            entries,
+        },
+        Err(err) => PreviewContent::Error(err),
+    }
 }
 
 /// Safely loads a bounded preview of `path` honoring user-configured `PreviewSettings`.
@@ -157,6 +189,19 @@ fn load_preview_impl(
             settings.video_max_dimension.clamp(320, 1_280),
             &settings.ffmpeg_custom_dir,
         );
+    }
+
+    if settings.pdf_enabled && is_supported_pdf_extension(path) {
+        return load_pdf_preview(
+            path,
+            meta.len(),
+            1,
+            settings.pdf_max_dimension.clamp(512, 2_048),
+        );
+    }
+
+    if settings.archive_enabled && crate::io::archive::is_supported_archive(path) {
+        return load_archive_preview_dir(path, "", meta.len());
     }
 
     if settings.markdown_enabled && is_supported_markdown_extension(path) {
