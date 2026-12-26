@@ -49,6 +49,8 @@ pub struct FileManagerApp {
     debouncer: PersistenceDebouncer,
     last_watched_dirs: HashSet<PathBuf>,
     deferred_watch_dirs: HashSet<PathBuf>,
+    thumbnail_textures: std::collections::HashMap<PathBuf, (egui::TextureHandle, egui::Vec2)>,
+    thumbnail_requested: HashSet<PathBuf>,
 }
 
 impl FileManagerApp {
@@ -94,6 +96,8 @@ impl FileManagerApp {
             debouncer: PersistenceDebouncer::new(SAVE_DEBOUNCE),
             last_watched_dirs,
             deferred_watch_dirs: HashSet::new(),
+            thumbnail_textures: std::collections::HashMap::new(),
+            thumbnail_requested: HashSet::new(),
         }
     }
 
@@ -449,6 +453,27 @@ impl FileManagerApp {
                     } else {
                         let changed: HashSet<PathBuf> = dirs.into_iter().collect();
                         self.refresh_tabs_for_dirs(&changed);
+                    }
+                }
+                IoEvent::ThumbnailLoaded { path, image } => {
+                    if let Some((w, h, rgba)) = image {
+                        if self.thumbnail_textures.len() >= 256
+                            && let Some(oldest) = self.thumbnail_textures.keys().next().cloned()
+                        {
+                            self.thumbnail_textures.remove(&oldest);
+                            self.thumbnail_requested.remove(&oldest);
+                        }
+                        let color_img = egui::ColorImage::from_rgba_unmultiplied(
+                            [w as usize, h as usize],
+                            &rgba,
+                        );
+                        let handle = ctx.load_texture(
+                            format!("thumb:{}", path.display()),
+                            color_img,
+                            egui::TextureOptions::LINEAR,
+                        );
+                        self.thumbnail_textures
+                            .insert(path, (handle, egui::vec2(w as f32, h as f32)));
                     }
                 }
                 IoEvent::PreviewLoaded {
@@ -1765,6 +1790,14 @@ impl FileManagerApp {
                 self.state.pending_inline_rename = None;
                 self.state.inline_rename = None;
             }
+            PaneViewAction::RequestThumbnail(path) => {
+                if self.thumbnail_requested.insert(path.clone()) {
+                    self.worker.send(IoCommand::LoadThumbnail {
+                        path,
+                        max_dimension: 192,
+                    });
+                }
+            }
             PaneViewAction::CommitInlineRename => {
                 if let Some(rename) = self.state.inline_rename.take() {
                     let old_name = rename
@@ -2363,9 +2396,6 @@ impl eframe::App for FileManagerApp {
                 SidebarAction::ToggleSidebar => {
                     self.dispatch_app_action(AppAction::ToggleSidebar, text_input_focused, &ctx);
                 }
-                SidebarAction::App(app_action) => {
-                    self.dispatch_app_action(app_action, text_input_focused, &ctx);
-                }
                 SidebarAction::HoverFavoritesDrop => {
                     if let Some(drag) = &mut self.state.drag_drop {
                         drag.hovered_favorites = true;
@@ -2577,6 +2607,7 @@ impl eframe::App for FileManagerApp {
                                     accent_color,
                                     file_list_font_size,
                                     drag_drop: self.state.drag_drop.as_ref(),
+                                    thumbnails: Some(&self.thumbnail_textures),
                                 },
                             ));
                         },
@@ -2604,6 +2635,7 @@ impl eframe::App for FileManagerApp {
                                     accent_color,
                                     file_list_font_size,
                                     drag_drop: self.state.drag_drop.as_ref(),
+                                    thumbnails: Some(&self.thumbnail_textures),
                                 },
                             ));
                         },

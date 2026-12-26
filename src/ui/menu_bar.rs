@@ -547,37 +547,7 @@ pub fn render_icon_toolbar(
         .show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
-            // Group 1: Navigation & View
-            toolbar_btn(
-                ui,
-                state,
-                text_input_focused,
-                AppAction::Refresh,
-                "",
-                "刷新当前目录 (Cmd/Ctrl+R)",
-                false,
-                &mut triggered,
-            );
-            toolbar_btn(
-                ui,
-                state,
-                text_input_focused,
-                AppAction::GoParent,
-                "",
-                "返回上级目录 (Backspace)",
-                false,
-                &mut triggered,
-            );
-            toolbar_btn(
-                ui,
-                state,
-                text_input_focused,
-                AppAction::ToggleHidden,
-                "",
-                "切换显示/隐藏文件",
-                tab.show_hidden,
-                &mut triggered,
-            );
+            // Group 1: View
             let preview_enabled =
                 can_execute_action(state, AppAction::QuickView, text_input_focused);
             let preview_open = state.preview.is_open;

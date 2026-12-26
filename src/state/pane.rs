@@ -56,6 +56,34 @@ pub fn split_breadcrumb_segments(path: &Path) -> Vec<BreadcrumbSegment> {
     segments
 }
 
+/// Visual layout mode for displaying directory entries in a tab.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ViewMode {
+    #[default]
+    Details,
+    List,
+    LargeIcons,
+    Cards,
+}
+
+impl ViewMode {
+    pub const ALL: [ViewMode; 4] = [
+        ViewMode::Details,
+        ViewMode::List,
+        ViewMode::LargeIcons,
+        ViewMode::Cards,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ViewMode::Details => "详细信息",
+            ViewMode::List => "列表",
+            ViewMode::LargeIcons => "大图标",
+            ViewMode::Cards => "卡片",
+        }
+    }
+}
+
 /// Column used to sort entries in a file table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SortColumn {
@@ -117,6 +145,7 @@ pub struct TabState {
     pub is_loading: bool,
     pub error: Option<String>,
     pub show_hidden: bool,
+    pub view_mode: ViewMode,
     pub lock_mode: TabLockMode,
     pub locked_root: Option<PathBuf>,
     pub disk_space: Option<DiskSpaceInfo>,
@@ -150,6 +179,7 @@ impl TabState {
             is_loading: true,
             error: None,
             show_hidden: false,
+            view_mode: ViewMode::Details,
             lock_mode: TabLockMode::Unlocked,
             locked_root: None,
             disk_space: None,

@@ -3,7 +3,9 @@ use crate::io::dir::entry_extension;
 use crate::io::platform::DiskSpaceInfo;
 use crate::io::DirEntryInfo;
 use crate::state::actions::{can_execute_for_tab, AppAction};
-use crate::state::pane::{split_breadcrumb_segments, PaneState, SortColumn, TabLockMode};
+use crate::state::pane::{
+    split_breadcrumb_segments, PaneState, SortColumn, TabLockMode, ViewMode,
+};
 use crate::state::persist::{AccentColor, ColumnWidths, ThemeMode};
 use crate::state::{
     is_valid_drop_target, DragDropState, DragItemPreview, DropTarget, InlineRenameState, PaneSide,
@@ -66,6 +68,7 @@ pub enum PaneViewAction {
     },
     CommitInlineRename,
     CancelInlineRename,
+    RequestThumbnail(PathBuf),
 }
 
 /// Configuration passed to `render_pane` from `AppState`.
@@ -79,6 +82,7 @@ pub struct PaneRenderConfig<'a> {
     pub accent_color: AccentColor,
     pub file_list_font_size: f32,
     pub drag_drop: Option<&'a DragDropState>,
+    pub thumbnails: Option<&'a std::collections::HashMap<PathBuf, (egui::TextureHandle, egui::Vec2)>>,
 }
 
 /// Renders one pane (path bar, virtualized file table, and status footer).
@@ -466,6 +470,48 @@ pub fn render_pane(
                     actions.push(PaneViewAction::ToggleHidden(side));
                 }
 
+                // Per-pane view mode switcher (Details / List / LargeIcons / Cards)
+                let view_icon = match tab.view_mode {
+                    ViewMode::Details => Icon::Table,
+                    ViewMode::List => Icon::List,
+                    ViewMode::LargeIcons => Icon::LayoutGrid,
+                    ViewMode::Cards => Icon::IdCard,
+                };
+                let view_btn = ghost_icon_button(
+                    ui,
+                    cfg.theme_mode,
+                    view_icon,
+                    COMPACT_ICON_BUTTON_SIZE,
+                    tab.view_mode != ViewMode::Details,
+                    true,
+                )
+                .on_hover_text(format!("查看模式: {}（点击切换）", tab.view_mode.label()));
+                egui::Popup::menu(&view_btn).show(|ui| {
+                    ui.set_min_width(118.0);
+                    for mode in ViewMode::ALL {
+                        let mode_icon = match mode {
+                            ViewMode::Details => Icon::Table,
+                            ViewMode::List => Icon::List,
+                            ViewMode::LargeIcons => Icon::LayoutGrid,
+                            ViewMode::Cards => Icon::IdCard,
+                        };
+                        let selected = tab.view_mode == mode;
+                        let label = if selected {
+                            format!("{}  ✓", mode.label())
+                        } else {
+                            mode.label().to_string()
+                        };
+                        if ui
+                            .selectable_label(selected, icon_label_job(mode_icon, 14.0, &label, 12.5))
+                            .clicked()
+                        {
+                            actions.push(PaneViewAction::FocusPane(side));
+                            tab.view_mode = mode;
+                            ui.close();
+                        }
+                    }
+                });
+
                 if tab.path_editing {
                     let mut output = crate::ui::centered_singleline(&mut tab.path_input)
                         .desired_width(ui.available_width())
@@ -800,6 +846,24 @@ pub fn render_pane(
 
                     let (click_cmd, click_shift) =
                         ui.input(|i| (i.modifiers.command, i.modifiers.shift));
+                    if tab.view_mode != ViewMode::Details {
+                        render_alt_view_mode(
+                            ui,
+                            side,
+                            tab,
+                            is_active,
+                            opp_in_archive,
+                            modal_open,
+                            &pal,
+                            font_size,
+                            scroll_to,
+                            click_cmd,
+                            click_shift,
+                            cfg.thumbnails,
+                            &mut actions,
+                        );
+                        return;
+                    }
                     let table_width_key = ui.available_width().round() as i32;
                     let mut table = TableBuilder::new(ui)
                         .id_salt((
@@ -1662,6 +1726,374 @@ fn build_folder_tab_contour(
     pts
 }
 
+/// Renders virtualized `List`, `LargeIcons`, or `Cards` view mode inside a pane.
+#[allow(clippy::too_many_arguments)]
+fn render_alt_view_mode(
+    ui: &mut egui::Ui,
+    side: PaneSide,
+    tab: &mut crate::state::pane::TabState,
+    is_active: bool,
+    opp_in_archive: bool,
+    modal_open: bool,
+    pal: &crate::ui::theme::ThemePalette,
+    font_size: f32,
+    scroll_to: Option<usize>,
+    click_cmd: bool,
+    click_shift: bool,
+    thumbnails: Option<&std::collections::HashMap<PathBuf, (egui::TextureHandle, egui::Vec2)>>,
+    actions: &mut Vec<PaneViewAction>,
+) {
+    let row_count = tab.visible_len();
+    let avail_w = ui.available_width().max(120.0);
+    let view_mode = tab.view_mode;
+
+    let (cols, item_row_h, gap_x, gap_y): (usize, f32, f32, f32) = match view_mode {
+        ViewMode::List => (1, clamp_row_height((font_size + 10.0).max(24.0)), 0.0, 2.0),
+        ViewMode::LargeIcons => {
+            let tile_w = 96.0;
+            let cols = ((avail_w + 8.0) / (tile_w + 8.0)).floor().max(1.0) as usize;
+            (cols, 88.0, 8.0, 8.0)
+        }
+        ViewMode::Cards => {
+            let card_w = 196.0;
+            let cols = ((avail_w + 8.0) / (card_w + 8.0)).floor().max(1.0) as usize;
+            (cols, 58.0, 8.0, 8.0)
+        }
+        ViewMode::Details => return,
+    };
+
+    let grid_rows = if row_count == 0 {
+        0
+    } else {
+        row_count.div_ceil(cols)
+    };
+    let stride_h = item_row_h + gap_y;
+
+    let mut scroll = egui::ScrollArea::vertical()
+        .id_salt(("alt_view_scroll", side, tab.id, view_mode as u8))
+        .auto_shrink([false, false])
+        .max_height(ui.available_height().max(1.0));
+    if let Some(target_idx) = scroll_to {
+        let target_row = target_idx / cols;
+        scroll = scroll.vertical_scroll_offset((target_row as f32 * stride_h - stride_h).max(0.0));
+    }
+
+    scroll.show_rows(ui, stride_h, grid_rows, |ui, row_range| {
+        let cell_w = ((avail_w - gap_x * (cols.saturating_sub(1) as f32)) / cols as f32).max(60.0);
+        for grid_row in row_range {
+            let start_idx = grid_row * cols;
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(gap_x, 0.0);
+                for col in 0..cols {
+                    let row_idx = start_idx + col;
+                    let Some(entry) = tab.visible_entry(row_idx).cloned() else {
+                        break;
+                    };
+                    let (item_rect, resp) =
+                        ui.allocate_exact_size(egui::vec2(cell_w, item_row_h), Sense::click());
+                    let is_cursor = row_idx == tab.cursor_index;
+                    let is_selected = tab.selected_paths.contains(&entry.path);
+                    let visual_state = classify_row_state(is_cursor, is_selected);
+                    let bg = match (is_active, visual_state) {
+                        (true, RowVisualState::CursorAndSelected) => pal.cursor_and_selected_bg,
+                        (true, RowVisualState::CursorOnly) => pal.cursor_bg,
+                        (true, RowVisualState::SelectedOnly) => pal.selected_bg,
+                        (false, RowVisualState::CursorOnly | RowVisualState::SelectedOnly | RowVisualState::CursorAndSelected) => pal.inactive_selection_fill,
+                        (_, RowVisualState::Normal) => {
+                            if resp.hovered() {
+                                pal.ghost_btn_hover_bg
+                            } else if view_mode == ViewMode::Cards {
+                                if ui.visuals().dark_mode {
+                                    egui::Color32::from_white_alpha(8)
+                                } else {
+                                    egui::Color32::from_black_alpha(5)
+                                }
+                            } else {
+                                egui::Color32::TRANSPARENT
+                            }
+                        }
+                    };
+                    let fg = if entry.metadata_error.is_some() {
+                        pal.error_color
+                    } else if matches!(
+                        visual_state,
+                        RowVisualState::SelectedOnly | RowVisualState::CursorAndSelected
+                    ) {
+                        pal.selected_text
+                    } else if entry.is_dir {
+                        pal.dir_color
+                    } else if is_supported_archive(&entry.path) {
+                        pal.archive_color
+                    } else {
+                        pal.file_color
+                    };
+
+                    if ui.is_rect_visible(item_rect) {
+                        let painter = ui.painter();
+                        let corner = match view_mode {
+                            ViewMode::List => 5,
+                            ViewMode::LargeIcons => 7,
+                            ViewMode::Cards => 8,
+                            ViewMode::Details => 0,
+                        };
+                        if bg != egui::Color32::TRANSPARENT {
+                            painter.rect_filled(item_rect, egui::CornerRadius::same(corner), bg);
+                        }
+                        if is_active && is_cursor {
+                            painter.rect_stroke(
+                                item_rect,
+                                egui::CornerRadius::same(corner),
+                                Stroke::new(1.0, pal.accent_cursor_stroke.gamma_multiply(0.7)),
+                                egui::StrokeKind::Inside,
+                            );
+                        } else if view_mode == ViewMode::Cards && visual_state == RowVisualState::Normal {
+                            painter.rect_stroke(
+                                item_rect,
+                                egui::CornerRadius::same(corner),
+                                Stroke::new(0.5, pal.toolbar_divider),
+                                egui::StrokeKind::Inside,
+                            );
+                        }
+
+                        let icon = entry_icon(&entry);
+                        let name = format_entry_name(&entry);
+                        let size_text = format_entry_size(&entry);
+
+                        match view_mode {
+                            ViewMode::List => {
+                                crate::ui::icons::paint_centered_icon_label_preview(
+                                    ui,
+                                    item_rect,
+                                    icon,
+                                    (font_size + 1.5).clamp(13.0, 18.0),
+                                    fg,
+                                    &name,
+                                    font_size,
+                                    fg,
+                                    &size_text,
+                                );
+                            }
+                            ViewMode::LargeIcons => {
+                                let thumb_box = egui::Rect::from_center_size(
+                                    egui::pos2(item_rect.center().x, item_rect.top() + 28.0),
+                                    egui::vec2(52.0, 48.0),
+                                );
+                                let supports_thumb = !entry.is_dir
+                                    && (crate::io::preview::is_supported_image_extension(&entry.path)
+                                        || crate::io::preview::is_supported_pdf_extension(
+                                            &entry.path,
+                                        ));
+                                let cached_thumb = thumbnails.and_then(|map| map.get(&entry.path));
+                                if let Some((tex, px_size)) = cached_thumb {
+                                    let aspect =
+                                        (px_size.x / px_size.y.max(1.0)).clamp(0.2, 5.0);
+                                    let (draw_w, draw_h) = if aspect >= (thumb_box.width() / thumb_box.height()) {
+                                        (thumb_box.width(), (thumb_box.width() / aspect).max(8.0))
+                                    } else {
+                                        ((thumb_box.height() * aspect).max(8.0), thumb_box.height())
+                                    };
+                                    let draw_rect = egui::Rect::from_center_size(
+                                        thumb_box.center(),
+                                        egui::vec2(draw_w, draw_h),
+                                    );
+                                    painter.rect_stroke(
+                                        draw_rect.expand(0.5),
+                                        egui::CornerRadius::same(4),
+                                        Stroke::new(0.5, pal.toolbar_divider),
+                                        egui::StrokeKind::Outside,
+                                    );
+                                    painter.image(
+                                        tex.id(),
+                                        draw_rect,
+                                        egui::Rect::from_min_max(
+                                            egui::pos2(0.0, 0.0),
+                                            egui::pos2(1.0, 1.0),
+                                        ),
+                                        egui::Color32::WHITE,
+                                    );
+                                } else {
+                                    if supports_thumb {
+                                        actions.push(PaneViewAction::RequestThumbnail(
+                                            entry.path.clone(),
+                                        ));
+                                    }
+                                    let icon_galley = painter.layout_no_wrap(
+                                        icon.unicode().to_string(),
+                                        egui::FontId::new(32.0, crate::ui::icons::lucide_family()),
+                                        fg,
+                                    );
+                                    let icon_pos = egui::pos2(
+                                        item_rect.center().x - icon_galley.size().x * 0.5,
+                                        thumb_box.center().y - icon_galley.size().y * 0.5,
+                                    );
+                                    painter.galley(icon_pos, icon_galley, fg);
+                                }
+
+                                let mut name_job = egui::text::LayoutJob::single_section(
+                                    name,
+                                    egui::TextFormat {
+                                        font_id: egui::FontId::proportional(
+                                            (font_size - 0.5).max(11.0),
+                                        ),
+                                        color: fg,
+                                        ..Default::default()
+                                    },
+                                );
+                                name_job.wrap = egui::text::TextWrapping {
+                                    max_width: (item_rect.width() - 10.0).max(20.0),
+                                    max_rows: 2,
+                                    break_anywhere: true,
+                                    overflow_character: Some('…'),
+                                };
+                                name_job.halign = Align::Center;
+                                let name_galley = painter.layout_job(name_job);
+                                painter.galley(
+                                    egui::pos2(item_rect.center().x, item_rect.top() + 55.0),
+                                    name_galley,
+                                    fg,
+                                );
+                            }
+                            ViewMode::Cards => {
+                                let icon_box = egui::Rect::from_center_size(
+                                    egui::pos2(item_rect.left() + 26.0, item_rect.center().y),
+                                    egui::vec2(34.0, 34.0),
+                                );
+                                painter.rect_filled(
+                                    icon_box,
+                                    egui::CornerRadius::same(7),
+                                    fg.gamma_multiply(0.14),
+                                );
+                                let icon_galley = painter.layout_no_wrap(
+                                    icon.unicode().to_string(),
+                                    egui::FontId::new(18.0, crate::ui::icons::lucide_family()),
+                                    fg,
+                                );
+                                let icon_cy = if icon_galley.mesh_bounds.is_positive() {
+                                    icon_galley.mesh_bounds.center().y
+                                } else {
+                                    icon_galley.size().y * 0.5
+                                };
+                                painter.galley(
+                                    egui::pos2(
+                                        icon_box.center().x - icon_galley.size().x * 0.5,
+                                        icon_box.center().y - icon_cy,
+                                    ),
+                                    icon_galley,
+                                    fg,
+                                );
+
+                                let text_left = icon_box.right() + 10.0;
+                                let max_tw = (item_rect.right() - text_left - 8.0).max(20.0);
+                                let mut name_job = egui::text::LayoutJob::single_section(
+                                    name,
+                                    egui::TextFormat {
+                                        font_id: egui::FontId::proportional(font_size),
+                                        color: fg,
+                                        ..Default::default()
+                                    },
+                                );
+                                name_job.wrap = egui::text::TextWrapping::truncate_at_width(max_tw);
+                                let name_galley = painter.layout_job(name_job);
+                                painter.galley(
+                                    egui::pos2(text_left, item_rect.top() + 11.0),
+                                    name_galley,
+                                    fg,
+                                );
+
+                                let subtitle = if entry.is_dir {
+                                    format!("<DIR> · {}", format_modified(entry.modified))
+                                } else {
+                                    format!(
+                                        "{} · {}",
+                                        size_text,
+                                        format_modified(entry.modified)
+                                    )
+                                };
+                                let mut sub_job = egui::text::LayoutJob::single_section(
+                                    subtitle,
+                                    egui::TextFormat {
+                                        font_id: egui::FontId::monospace(10.5),
+                                        color: pal.text_secondary,
+                                        ..Default::default()
+                                    },
+                                );
+                                sub_job.wrap = egui::text::TextWrapping::truncate_at_width(max_tw);
+                                let sub_galley = painter.layout_job(sub_job);
+                                painter.galley(
+                                    egui::pos2(text_left, item_rect.top() + 33.0),
+                                    sub_galley,
+                                    pal.text_secondary,
+                                );
+                            }
+                            ViewMode::Details => {}
+                        }
+                    }
+
+                    if !modal_open && resp.clicked() {
+                        actions.push(PaneViewAction::FocusPane(side));
+                        actions.push(PaneViewAction::SelectRow {
+                            side,
+                            row: row_idx,
+                            cmd_or_ctrl: click_cmd,
+                            shift: click_shift,
+                        });
+                    }
+                    if !modal_open && resp.double_clicked() {
+                        actions.push(PaneViewAction::FocusPane(side));
+                        actions.push(PaneViewAction::OpenRow(side, row_idx));
+                    }
+                    if !modal_open {
+                        resp.context_menu(|ui| {
+                            if !tab.selected_paths.contains(&entry.path) {
+                                tab.cursor_index = row_idx;
+                            }
+                            context_menu_action(
+                                ui,
+                                tab,
+                                opp_in_archive,
+                                AppAction::OpenExternal,
+                                "打开",
+                                side,
+                                actions,
+                            );
+                            context_menu_action(
+                                ui,
+                                tab,
+                                opp_in_archive,
+                                AppAction::CopyOrExtract,
+                                "复制到对侧面板 (F5)",
+                                side,
+                                actions,
+                            );
+                            context_menu_action(
+                                ui,
+                                tab,
+                                opp_in_archive,
+                                AppAction::TrashDelete,
+                                "移入回收站 (F8)",
+                                side,
+                                actions,
+                            );
+                            context_menu_action(
+                                ui,
+                                tab,
+                                opp_in_archive,
+                                AppAction::OpenProperties,
+                                "属性 (Alt+Enter)",
+                                side,
+                                actions,
+                            );
+                        });
+                    }
+                }
+            });
+            if gap_y > 0.0 {
+                ui.add_space(gap_y);
+            }
+        }
+    });
+}
+
 fn context_menu_action(
     ui: &mut egui::Ui,
     tab: &crate::state::pane::TabState,
@@ -2236,6 +2668,7 @@ mod tests {
             accent_color: AccentColor::LunaPurple,
             file_list_font_size: 13.0,
             drag_drop: None,
+            thumbnails: None,
         };
 
         for screen_size in [egui::vec2(1280.0, 800.0), egui::vec2(1024.0, 520.0)] {

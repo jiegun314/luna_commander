@@ -299,6 +299,57 @@ impl IoWorker {
                             });
                             worker_ctx.request_repaint();
                         }
+                        IoCommand::LoadThumbnail {
+                            path,
+                            max_dimension,
+                        } => {
+                            let tx = worker_event_tx.clone();
+                            let ctx = worker_ctx.clone();
+                            std::thread::spawn(move || {
+                                let file_size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+                                let image = if crate::io::preview::is_supported_image_extension(&path) {
+                                    match crate::io::preview::load_image_preview_with_options(
+                                        &path,
+                                        file_size,
+                                        40 * 1024 * 1024,
+                                        max_dimension.clamp(64, 256),
+                                        true,
+                                        false,
+                                    ) {
+                                        crate::io::preview::PreviewContent::Image {
+                                            width,
+                                            height,
+                                            rgba,
+                                            ..
+                                        } if width > 0 && height > 0 && !rgba.is_empty() => {
+                                            Some((width, height, rgba))
+                                        }
+                                        _ => None,
+                                    }
+                                } else if crate::io::preview::is_supported_pdf_extension(&path) {
+                                    match crate::io::preview::load_pdf_preview(
+                                        &path,
+                                        file_size,
+                                        1,
+                                        max_dimension.clamp(64, 256),
+                                    ) {
+                                        crate::io::preview::PreviewContent::Pdf {
+                                            width,
+                                            height,
+                                            rgba,
+                                            ..
+                                        } if width > 0 && height > 0 && !rgba.is_empty() => {
+                                            Some((width, height, rgba))
+                                        }
+                                        _ => None,
+                                    }
+                                } else {
+                                    None
+                                };
+                                let _ = tx.send(IoEvent::ThumbnailLoaded { path, image });
+                                ctx.request_repaint();
+                            });
+                        }
                         IoCommand::BatchRename {
                             pane,
                             tab_id,

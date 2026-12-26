@@ -1,6 +1,4 @@
 use crate::io::platform::SidebarEntry;
-use crate::state::actions::AppAction;
-use crate::state::persist::ThemeMode;
 use crate::state::{is_app_launch_candidate, AppState};
 use crate::ui::icons::{
     add_square_icon_button, centered_icon_heading, centered_icon_nav_item,
@@ -15,7 +13,6 @@ use std::path::{Path, PathBuf};
 pub enum SidebarAction {
     Navigate { path: PathBuf, opposite: bool },
     ToggleSidebar,
-    App(AppAction),
     HoverFavoritesDrop,
     RemoveFavorite(PathBuf),
     HoverQuickAppsDrop,
@@ -144,35 +141,6 @@ pub fn render_sidebar(ui: &mut egui::Ui, state: &mut AppState) -> Vec<SidebarAct
                         &pal,
                         &mut actions,
                     );
-                    ui.add_space(2.0);
-                    ui.separator();
-
-                    let theme_icon = match state.preferences.theme_mode {
-                        ThemeMode::Dark => Icon::Sun,
-                        ThemeMode::Light => Icon::Moon,
-                    };
-                    for (icon, label, app_action) in [
-                        (theme_icon, "切换主题", AppAction::ToggleTheme),
-                        (Icon::Keyboard, "快捷键速查", AppAction::OpenShortcutsHelp),
-                        (Icon::Info, "关于", AppAction::OpenAbout),
-                    ] {
-                        if centered_icon_nav_item(
-                            ui,
-                            icon,
-                            15.5,
-                            egui::Color32::PLACEHOLDER,
-                            label,
-                            13.0,
-                            false,
-                            !modal_open,
-                            24.0,
-                            true,
-                        )
-                        .clicked()
-                        {
-                            actions.push(SidebarAction::App(app_action));
-                        }
-                    }
                 });
 
             let measured_footer_h = footer_resp.response.rect.height();

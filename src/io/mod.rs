@@ -195,6 +195,10 @@ pub enum IoCommand {
         archive_path: PathBuf,
         inner_dir: String,
     },
+    LoadThumbnail {
+        path: PathBuf,
+        max_dimension: u32,
+    },
     BatchRename {
         pane: PaneSide,
         tab_id: u64,
@@ -318,6 +322,10 @@ pub enum IoEvent {
         request_id: u64,
         path: PathBuf,
         content: PreviewContent,
+    },
+    ThumbnailLoaded {
+        path: PathBuf,
+        image: Option<(u32, u32, Vec<u8>)>,
     },
     VideoPlaybackFinished {
         session_id: u64,
