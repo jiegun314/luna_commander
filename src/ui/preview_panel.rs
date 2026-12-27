@@ -44,8 +44,12 @@ pub fn render_preview_panel(
 
     if preview.detached {
         let title = match preview.current_path.as_ref().and_then(|p| p.file_name()) {
-            Some(name) => format!("预览 — {}", name.to_string_lossy()),
-            None => "预览".to_string(),
+            Some(name) => format!(
+                "{} — {}",
+                crate::ui::i18n::t(ui.ctx(), "预览", "Preview"),
+                name.to_string_lossy()
+            ),
+            None => crate::ui::i18n::t(ui.ctx(), "预览", "Preview").to_string(),
         };
         let viewport_id = egui::ViewportId::from_hash_of("luna_detached_preview_window");
         let builder = egui::ViewportBuilder::default()
@@ -97,19 +101,11 @@ fn render_preview_contents(
     let mut local_action = PreviewPanelAction::None;
     {
             ui.horizontal(|ui| {
-                ui.strong("Preview");
-                if let Some(ref p) = preview.current_path {
-                    let name = p
-                        .file_name()
-                        .map(|n| n.to_string_lossy().into_owned())
-                        .unwrap_or_else(|| p.to_string_lossy().into_owned());
-                    ui.weak(name);
-                }
-
                 let is_markdown = matches!(preview.content, PreviewContent::Markdown { .. });
                 let show_line_num_toggle = matches!(preview.content, PreviewContent::Text { .. })
                     || (is_markdown && preview.markdown_raw_mode);
 
+                // Allocate right-aligned action buttons first so long filenames never overlap them.
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if add_square_icon_button(ui, Icon::X, false, true)
                         .on_hover_text("Close preview (F3 / Ctrl+Q)")
@@ -118,9 +114,15 @@ fn render_preview_contents(
                         local_action = PreviewPanelAction::Close;
                     }
                     let (detach_icon, detach_tip) = if is_detached {
-                        (Icon::PanelRight, "停靠回主窗口")
+                        (
+                            Icon::PanelRight,
+                            crate::ui::i18n::t(ui.ctx(), "停靠回主窗口", "Dock back to main window"),
+                        )
                     } else {
-                        (Icon::ExternalLink, "弹出为独立窗口")
+                        (
+                            Icon::ExternalLink,
+                            crate::ui::i18n::t(ui.ctx(), "弹出为独立窗口", "Pop out into window"),
+                        )
                     };
                     if add_square_icon_button(ui, detach_icon, false, true)
                         .on_hover_text(detach_tip)
@@ -129,7 +131,11 @@ fn render_preview_contents(
                         local_action = PreviewPanelAction::ToggleDetached;
                     }
                     if add_square_icon_button(ui, Icon::SlidersHorizontal, false, true)
-                        .on_hover_text("预览与媒体模块设置")
+                        .on_hover_text(crate::ui::i18n::t(
+                            ui.ctx(),
+                            "预览与媒体模块设置",
+                            "Preview & Media Settings",
+                        ))
                         .clicked()
                     {
                         local_action = PreviewPanelAction::OpenSettings;
@@ -142,6 +148,22 @@ fn render_preview_contents(
                         ui.toggle_value(&mut preview.show_line_numbers, "#")
                             .on_hover_text("Toggle line numbers");
                     }
+
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.strong("Preview");
+                        if let Some(ref p) = preview.current_path {
+                            let name = p
+                                .file_name()
+                                .map(|n| n.to_string_lossy().into_owned())
+                                .unwrap_or_else(|| p.to_string_lossy().into_owned());
+                            ui.add(
+                                egui::Label::new(RichText::new(&name).weak())
+                                    .truncate()
+                                    .selectable(false),
+                            )
+                            .on_hover_text(name);
+                        }
+                    });
                 });
             });
 
@@ -295,7 +317,15 @@ fn render_preview_contents(
                         format_bytes(*file_size)
                     );
                     if *scaled_down {
-                        info_tip.push_str(&format!("\n已等比缩略至 {width}×{height} 预览"));
+                        info_tip.push('\n');
+                        info_tip.push_str(&match crate::ui::i18n::current_language(ui.ctx()) {
+                            crate::state::persist::Language::ZhCn => {
+                                format!("已等比缩略至 {width}×{height} 预览")
+                            }
+                            crate::state::persist::Language::EnUs => {
+                                format!("Scaled down to {width}×{height} for preview")
+                            }
+                        });
                     }
                     if let Some(meta) = metadata {
                         let parts = meta.summary_parts();
@@ -322,9 +352,9 @@ fn render_preview_contents(
                         if ui
                             .selectable_label(
                                 viewport.mode == ImageZoomMode::FitToView,
-                                "适应",
+                                crate::ui::i18n::t(ui.ctx(), "适应", "Fit"),
                             )
-                            .on_hover_text("适应窗口大小")
+                            .on_hover_text(crate::ui::i18n::t(ui.ctx(), "适应窗口大小", "Fit to window"))
                             .clicked()
                         {
                             viewport.set_fit_to_view();
@@ -423,7 +453,7 @@ fn render_preview_contents(
                         let has_prev = *page > 1;
                         let has_next = *page_count > 0 && *page < *page_count;
                         if ui
-                            .add_enabled(has_prev, egui::Button::new("‹ 上一页").small())
+                            .add_enabled(has_prev, egui::Button::new(crate::ui::i18n::t(ui.ctx(), "‹ 上一页", "‹ Prev")).small())
                             .clicked()
                         {
                             action = PreviewPanelAction::SetPdfPage(page.saturating_sub(1));
@@ -431,19 +461,19 @@ fn render_preview_contents(
                         let page_label = if *page_count > 0 {
                             format!("{page} / {page_count}")
                         } else {
-                            format!("第 {page} 页")
+                            format!("p. {page}")
                         };
                         ui.label(RichText::new(page_label).monospace().size(12.0));
                         if ui
-                            .add_enabled(has_next, egui::Button::new("下一页 ›").small())
+                            .add_enabled(has_next, egui::Button::new(crate::ui::i18n::t(ui.ctx(), "下一页 ›", "Next ›")).small())
                             .clicked()
                         {
                             action = PreviewPanelAction::SetPdfPage(page.saturating_add(1));
                         }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if ui
-                                .small_button("打开")
-                                .on_hover_text("使用系统默认阅读器打开 PDF")
+                                .small_button(crate::ui::i18n::t(ui.ctx(), "打开", "Open"))
+                                .on_hover_text(crate::ui::i18n::t(ui.ctx(), "使用系统默认阅读器打开 PDF", "Open PDF in default viewer"))
                                 .clicked()
                             {
                                 action = PreviewPanelAction::OpenCurrentExternally;
@@ -505,7 +535,7 @@ fn render_preview_contents(
                         ui.spacing_mut().item_spacing.x = 4.0;
                         let can_up = !inner_dir.is_empty();
                         if ui
-                            .add_enabled(can_up, egui::Button::new("‹ 上级").small())
+                            .add_enabled(can_up, egui::Button::new(crate::ui::i18n::t(ui.ctx(), "‹ 上级", "‹ Up")).small())
                             .clicked()
                         {
                             let parent = inner_dir
@@ -516,8 +546,8 @@ fn render_preview_contents(
                             action = PreviewPanelAction::NavigateArchiveDir(parent);
                         }
                         if ui
-                            .small_button("全部解压")
-                            .on_hover_text("将当前压缩包目录全部解压到对侧面板")
+                            .small_button(crate::ui::i18n::t(ui.ctx(), "全部解压", "Extract All"))
+                            .on_hover_text(crate::ui::i18n::t(ui.ctx(), "将当前压缩包目录全部解压到对侧面板", "Extract archive to opposite pane"))
                             .clicked()
                         {
                             action = PreviewPanelAction::ExtractArchiveEntry {
@@ -529,11 +559,18 @@ fn render_preview_contents(
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             ui.add(
                                 egui::Label::new(
-                                    RichText::new(format!(
-                                        "{} 项 · {}",
-                                        entries.iter().filter(|e| e.name != "..").count(),
-                                        format_bytes(*file_size)
-                                    ))
+                                    RichText::new(match crate::ui::i18n::current_language(ui.ctx()) {
+                                        crate::state::persist::Language::ZhCn => format!(
+                                            "{} 项 · {}",
+                                            entries.iter().filter(|e| e.name != "..").count(),
+                                            format_bytes(*file_size)
+                                        ),
+                                        crate::state::persist::Language::EnUs => format!(
+                                            "{} items · {}",
+                                            entries.iter().filter(|e| e.name != "..").count(),
+                                            format_bytes(*file_size)
+                                        ),
+                                    })
                                     .size(11.5)
                                     .weak(),
                                 )
@@ -544,7 +581,7 @@ fn render_preview_contents(
                     });
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 2.0;
-                        if ui.small_button("根目录").clicked() && !inner_dir.is_empty() {
+                        if ui.small_button(crate::ui::i18n::t(ui.ctx(), "根目录", "Root")).clicked() && !inner_dir.is_empty() {
                             action = PreviewPanelAction::NavigateArchiveDir(String::new());
                         }
                         let mut acc = String::new();
@@ -560,9 +597,14 @@ fn render_preview_contents(
                             }
                         }
                     });
-                    ui.weak(format!(
-                        "路径: {display_dir}（双击进入目录，拖动文件/目录到面板可直接解压）"
-                    ));
+                    ui.weak(match crate::ui::i18n::current_language(ui.ctx()) {
+                        crate::state::persist::Language::ZhCn => format!(
+                            "路径: {display_dir}（双击进入目录，拖动文件/目录到面板可直接解压）"
+                        ),
+                        crate::state::persist::Language::EnUs => format!(
+                            "Path: {display_dir} (Double-click to open folder, drag items to a pane to extract)"
+                        ),
+                    });
                     ui.separator();
 
                     egui::ScrollArea::vertical()
@@ -626,13 +668,13 @@ fn render_preview_contents(
                                         PreviewPanelAction::NavigateArchiveDir(item_inner_path.clone());
                                 }
                                 row_resp.context_menu(|ui| {
-                                    if entry.is_dir && ui.button("进入目录").clicked() {
+                                    if entry.is_dir && ui.button(crate::ui::i18n::t(ui.ctx(), "进入目录", "Open folder")).clicked() {
                                         action = PreviewPanelAction::NavigateArchiveDir(
                                             item_inner_path.clone(),
                                         );
                                         ui.close();
                                     }
-                                    if ui.button("解压到对侧面板").clicked() {
+                                    if ui.button(crate::ui::i18n::t(ui.ctx(), "解压到对侧面板", "Extract to opposite pane")).clicked() {
                                         action = PreviewPanelAction::ExtractArchiveEntry {
                                             archive_path: archive_path.clone(),
                                             inner_dir: inner_dir.clone(),
@@ -931,7 +973,7 @@ fn render_image_lightbox(
                                     if ui
                                         .selectable_label(
                                             preview.image_viewport.mode == ImageZoomMode::FitToView,
-                                            "适应窗口",
+                                            crate::ui::i18n::t(ui.ctx(), "适应窗口", "Fit to Window"),
                                         )
                                         .clicked()
                                     {
@@ -1205,9 +1247,9 @@ fn render_video_preview(
                     };
                     if add_square_icon_button(ui, play_icon, false, true)
                         .on_hover_text(if playback.is_playing {
-                            "暂停预览"
+                            crate::ui::i18n::t(ui.ctx(), "暂停预览", "Pause preview")
                         } else {
-                            "播放静音快速预览"
+                            crate::ui::i18n::t(ui.ctx(), "播放静音快速预览", "Play muted preview")
                         })
                         .clicked()
                     {
@@ -1252,17 +1294,17 @@ fn render_video_preview(
                         }
                     } else {
                         ui.weak(if playback.is_playing {
-                            "播放中（静音预览）"
+                            crate::ui::i18n::t(ui.ctx(), "播放中（静音预览）", "Playing (muted)")
                         } else {
-                            "就绪（静音预览）"
+                            crate::ui::i18n::t(ui.ctx(), "就绪（静音预览）", "Ready (muted)")
                         });
                     }
                 });
 
                 ui.horizontal_wrapped(|ui| {
-                    ui.weak("静音快速预览");
+                    ui.weak(crate::ui::i18n::t(ui.ctx(), "静音快速预览", "Muted preview"));
                     if ui
-                        .small_button("系统播放器打开")
+                        .small_button(crate::ui::i18n::t(ui.ctx(), "系统播放器打开", "Open externally"))
                         .on_hover_text("使用系统默认播放器完整播放音视频 (Enter)")
                         .clicked()
                     {
@@ -1272,7 +1314,7 @@ fn render_video_preview(
                 ui.separator();
             } else {
                 if ui
-                    .button("使用系统默认播放器打开")
+                    .button(crate::ui::i18n::t(ui.ctx(), "使用系统默认播放器打开", "Open in default player"))
                     .on_hover_text("Press Enter")
                     .clicked()
                 {

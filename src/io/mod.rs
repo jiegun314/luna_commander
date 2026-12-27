@@ -198,6 +198,7 @@ pub enum IoCommand {
     LoadThumbnail {
         path: PathBuf,
         max_dimension: u32,
+        custom_ffmpeg_dir: String,
     },
     BatchRename {
         pane: PaneSide,

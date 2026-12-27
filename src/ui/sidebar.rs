@@ -43,7 +43,7 @@ pub fn render_sidebar(ui: &mut egui::Ui, state: &mut AppState) -> Vec<SidebarAct
                 ui.vertical_centered(|ui| {
                     ui.add_space(6.0);
                     if add_square_icon_button(ui, Icon::ChevronRight, false, true)
-                        .on_hover_text("展开导航栏")
+                        .on_hover_text(crate::ui::i18n::t(ui.ctx(), "展开导航栏", "Expand Sidebar"))
                         .clicked()
                     {
                         actions.push(SidebarAction::ToggleSidebar);
@@ -73,7 +73,7 @@ pub fn render_sidebar(ui: &mut egui::Ui, state: &mut AppState) -> Vec<SidebarAct
                     pal.text_primary,
                 );
                 let title_galley = ui.painter().layout_no_wrap(
-                    "导航".to_string(),
+                    crate::ui::i18n::t(ui.ctx(), "导航", "Navigation").to_string(),
                     egui::FontId::new(14.5, egui::FontFamily::Proportional),
                     pal.text_primary,
                 );
@@ -96,7 +96,7 @@ pub fn render_sidebar(ui: &mut egui::Ui, state: &mut AppState) -> Vec<SidebarAct
                 let clicked = ui
                     .scope_builder(egui::UiBuilder::new().max_rect(btn_rect), |ui| {
                         add_square_icon_button(ui, Icon::ChevronLeft, false, true)
-                            .on_hover_text("折叠导航栏")
+                            .on_hover_text(crate::ui::i18n::t(ui.ctx(), "折叠导航栏", "Collapse Sidebar"))
                             .clicked()
                     })
                     .inner;
@@ -163,7 +163,7 @@ pub fn render_sidebar(ui: &mut egui::Ui, state: &mut AppState) -> Vec<SidebarAct
                             .show(ui, |ui| {
                                 render_section(
                                     ui,
-                                    "快捷导航",
+                                    crate::ui::i18n::t(ui.ctx(), "快捷导航", "Quick Access"),
                                     &mut state.sidebar.quick_expanded,
                                     &state.sidebar.sections.quick_access,
                                     active_path.as_deref(),
@@ -172,7 +172,7 @@ pub fn render_sidebar(ui: &mut egui::Ui, state: &mut AppState) -> Vec<SidebarAct
                                     pal.accent_primary,
                                     &mut actions,
                                 );
-                                ui.add_space(4.0);
+                                ui.add_space(8.0);
                                 let can_drop_favorites = state
                                     .drag_drop
                                     .as_ref()
@@ -181,7 +181,7 @@ pub fn render_sidebar(ui: &mut egui::Ui, state: &mut AppState) -> Vec<SidebarAct
                                 let fav_scope = ui.scope(|ui| {
                                     render_section(
                                         ui,
-                                        "个人收藏",
+                                        crate::ui::i18n::t(ui.ctx(), "个人收藏", "Favorites"),
                                         &mut state.sidebar.favorites_expanded,
                                         &state.sidebar.sections.favorites,
                                         active_path.as_deref(),
@@ -196,7 +196,7 @@ pub fn render_sidebar(ui: &mut egui::Ui, state: &mut AppState) -> Vec<SidebarAct
                                         ui.horizontal(|ui| {
                                             ui.add_space(12.0);
                                             ui.label(
-                                                egui::RichText::new("拖动文件夹到此处收藏")
+                                                egui::RichText::new(crate::ui::i18n::t(ui.ctx(), "拖动文件夹到此处收藏", "Drop folders here to pin"))
                                                     .size(12.0)
                                                     .color(pal.text_secondary),
                                             );
@@ -221,7 +221,7 @@ pub fn render_sidebar(ui: &mut egui::Ui, state: &mut AppState) -> Vec<SidebarAct
                                     );
                                     actions.push(SidebarAction::HoverFavoritesDrop);
                                 }
-                                ui.add_space(4.0);
+                                ui.add_space(8.0);
                                 let can_drop_quick_apps = state.drag_drop.as_ref().is_some_and(
                                     |d| d.active && d.items.iter().any(is_app_launch_candidate),
                                 );
@@ -256,10 +256,10 @@ pub fn render_sidebar(ui: &mut egui::Ui, state: &mut AppState) -> Vec<SidebarAct
                                     );
                                     actions.push(SidebarAction::HoverQuickAppsDrop);
                                 }
-                                ui.add_space(4.0);
+                                ui.add_space(8.0);
                                 render_section(
                                     ui,
-                                    "位置",
+                                    crate::ui::i18n::t(ui.ctx(), "位置", "Locations"),
                                     &mut state.sidebar.locations_expanded,
                                     &state.sidebar.sections.locations,
                                     active_path.as_deref(),
@@ -275,6 +275,27 @@ pub fn render_sidebar(ui: &mut egui::Ui, state: &mut AppState) -> Vec<SidebarAct
         });
 
     actions
+}
+
+fn localize_sidebar_entry_label<'a>(ctx: &egui::Context, label: &'a str) -> &'a str {
+    if crate::ui::i18n::current_language(ctx) == crate::state::persist::Language::ZhCn {
+        return label;
+    }
+    match label {
+        "主页" => "Home",
+        "此电脑" => "Computer",
+        "桌面" => "Desktop",
+        "文稿" => "Documents",
+        "下载" => "Downloads",
+        "图片" => "Pictures",
+        "影片" | "视频" => "Movies",
+        "音乐" => "Music",
+        "iCloud 云盘" => "iCloud Drive",
+        "应用程序" => "Applications",
+        "外接卷" => "Volumes",
+        "应用数据" => "App Data",
+        other => other,
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -294,17 +315,14 @@ fn render_section(
     } else {
         Icon::ChevronRight
     };
-    if centered_icon_nav_item(
+    if crate::ui::icons::centered_icon_section_header(
         ui,
         arrow_icon,
-        12.5,
+        12.0,
         ui.visuals().weak_text_color(),
         title,
         11.5,
-        false,
-        true,
         22.0,
-        false,
     )
     .clicked()
     {
@@ -334,7 +352,7 @@ fn render_section(
                 icon,
                 16.0,
                 accent,
-                &entry.label,
+                localize_sidebar_entry_label(ui.ctx(), &entry.label),
                 13.5,
                 is_current,
                 !modal_open,
@@ -342,8 +360,13 @@ fn render_section(
                 true,
             )
             .on_hover_text(format!(
-                "{}\n(点击在当前栏打开，Shift+点击在对侧栏打开)",
-                entry.path.display()
+                "{}\n{}",
+                entry.path.display(),
+                crate::ui::i18n::t(
+                    ui.ctx(),
+                    "(点击在当前栏打开，Shift+点击在对侧栏打开)",
+                    "(Click to open here, Shift+Click for opposite pane)",
+                )
             ));
             if resp.clicked() {
                 actions.push(SidebarAction::Navigate {
@@ -353,7 +376,7 @@ fn render_section(
             }
             if allow_remove && !modal_open {
                 resp.context_menu(|ui| {
-                    if ui.button("从个人收藏移除").clicked() {
+                    if ui.button(crate::ui::i18n::t(ui.ctx(), "从个人收藏移除", "Remove from Favorites")).clicked() {
                         actions.push(SidebarAction::RemoveFavorite(entry.path.clone()));
                         ui.close();
                     }
@@ -380,17 +403,14 @@ fn render_quick_apps_section(
     } else {
         Icon::ChevronRight
     };
-    if centered_icon_nav_item(
+    if crate::ui::icons::centered_icon_section_header(
         ui,
         arrow_icon,
-        12.5,
+        12.0,
         pal.text_secondary,
-        "应用直达",
+        crate::ui::i18n::t(ui.ctx(), "应用直达", "Quick Launch"),
         11.5,
-        false,
-        true,
         22.0,
-        false,
     )
     .clicked()
     {
@@ -405,7 +425,7 @@ fn render_quick_apps_section(
         ui.horizontal(|ui| {
             ui.add_space(12.0);
             ui.label(
-                egui::RichText::new("拖入应用")
+                egui::RichText::new(crate::ui::i18n::t(ui.ctx(), "拖入应用", "Drop apps here"))
                     .size(12.0)
                     .color(secondary_text),
             );
@@ -448,11 +468,11 @@ fn render_quick_apps_section(
                         pal.text_primary,
                         (rect.width() - 32.0).max(20.0),
                     );
-                    let text_center_y = if galley.mesh_bounds.is_positive() {
-                        galley.mesh_bounds.center().y
-                    } else {
-                        galley.size().y * 0.5
-                    };
+                    let text_center_y = crate::ui::icons::text_optical_center_y(
+                        ui,
+                        egui::FontId::proportional(13.5),
+                        &entry.label,
+                    );
                     let text_pos = egui::pos2(
                         rect.left() + 27.0,
                         rect.center().y - text_center_y,
@@ -460,7 +480,15 @@ fn render_quick_apps_section(
                     ui.painter().galley(text_pos, galley, pal.text_primary);
                 }
                 resp.on_hover_cursor(egui::CursorIcon::PointingHand)
-                    .on_hover_text(format!("{}\n(点击直接启动应用)", entry.path.display()))
+                    .on_hover_text(format!(
+                        "{}\n{}",
+                        entry.path.display(),
+                        crate::ui::i18n::t(
+                            ui.ctx(),
+                            "(点击直接启动应用)",
+                            "(Click to launch app)",
+                        )
+                    ))
             } else {
                 centered_icon_nav_item(
                     ui,
@@ -474,14 +502,22 @@ fn render_quick_apps_section(
                     25.0,
                     true,
                 )
-                .on_hover_text(format!("{}\n(点击直接启动应用)", entry.path.display()))
+                .on_hover_text(format!(
+                    "{}\n{}",
+                    entry.path.display(),
+                    crate::ui::i18n::t(
+                        ui.ctx(),
+                        "(点击直接启动应用)",
+                        "(Click to launch app)",
+                    )
+                ))
             };
             if !modal_open && resp.clicked() {
                 actions.push(SidebarAction::LaunchQuickApp(entry.path.clone()));
             }
             if !modal_open {
                 resp.context_menu(|ui| {
-                    if ui.button("移除").clicked() {
+                    if ui.button(crate::ui::i18n::t(ui.ctx(), "移除", "Remove")).clicked() {
                         actions.push(SidebarAction::RemoveQuickApp(entry.path.clone()));
                         ui.close();
                     }
@@ -559,14 +595,14 @@ fn render_network_info_card(
                     Icon::Globe,
                     13.5,
                     pal.accent_primary,
-                    "网络信息",
+                    crate::ui::i18n::t(ui.ctx(), "网络信息", "Network Info"),
                     12.0,
                     pal.text_primary,
                     20.0,
                 );
                 ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                     if add_square_icon_button(ui, Icon::RefreshCw, false, !modal_open)
-                        .on_hover_text("刷新网络信息")
+                        .on_hover_text(crate::ui::i18n::t(ui.ctx(), "刷新网络信息", "Refresh network info"))
                         .clicked()
                     {
                         actions.push(SidebarAction::RefreshNetworkInfo);
@@ -575,9 +611,9 @@ fn render_network_info_card(
             });
             ui.add_space(2.0);
             for (label, value) in [
-                ("IP 地址", net.ip_address.as_str()),
-                ("子网掩码", net.subnet_mask.as_str()),
-                ("网关地址", net.gateway.as_str()),
+                (crate::ui::i18n::t(ui.ctx(), "IP 地址", "IP"), net.ip_address.as_str()),
+                (crate::ui::i18n::t(ui.ctx(), "子网掩码", "Mask"), net.subnet_mask.as_str()),
+                (crate::ui::i18n::t(ui.ctx(), "网关地址", "Gateway"), net.gateway.as_str()),
             ] {
                 render_network_info_row(ui, label, value, pal);
             }

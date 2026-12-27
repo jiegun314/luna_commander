@@ -163,6 +163,13 @@ pub enum ThemeMode {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum Language {
+    #[default]
+    ZhCn,
+    EnUs,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum AccentColor {
     #[default]
     SystemBlue,
@@ -181,6 +188,7 @@ pub struct Preferences {
     pub watch_debounce_ms: u64,
     pub theme_mode: ThemeMode,
     pub accent_color: AccentColor,
+    pub language: Language,
     pub sidebar_open: bool,
     pub file_list_font_size: f32,
     pub auto_silent_update: bool,
@@ -194,6 +202,7 @@ impl Default for Preferences {
             watch_debounce_ms: 200,
             theme_mode: ThemeMode::Dark,
             accent_color: AccentColor::SystemBlue,
+            language: Language::ZhCn,
             sidebar_open: true,
             file_list_font_size: DEFAULT_FILE_LIST_FONT_SIZE,
             auto_silent_update: true,
@@ -215,6 +224,7 @@ impl Preferences {
             watch_debounce_ms: self.watch_debounce_ms.clamp(50, 2000),
             theme_mode: self.theme_mode,
             accent_color: self.accent_color,
+            language: self.language,
             sidebar_open: self.sidebar_open,
             file_list_font_size: font_size,
             auto_silent_update: self.auto_silent_update,
@@ -687,6 +697,7 @@ mod tests {
                 watch_debounce_ms: 250,
                 theme_mode: ThemeMode::Light,
                 accent_color: AccentColor::LunaPurple,
+                language: Language::EnUs,
                 sidebar_open: false,
                 file_list_font_size: 16.0,
                 auto_silent_update: false,

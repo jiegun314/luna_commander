@@ -1,6 +1,6 @@
 use crate::state::pane::{SortColumn, TabState};
 use crate::state::persist::{
-    AccentColor, MAX_FILE_LIST_FONT_SIZE, MIN_FILE_LIST_FONT_SIZE,
+    AccentColor, Language, MAX_FILE_LIST_FONT_SIZE, MIN_FILE_LIST_FONT_SIZE,
 };
 use crate::state::AppState;
 
@@ -43,6 +43,7 @@ pub enum AppAction {
     ToggleHidden,
     ToggleTheme,
     SetAccentColor(AccentColor),
+    SetLanguage(Language),
     ToggleSidebar,
     IncreaseFileListFontSize,
     DecreaseFileListFontSize,
@@ -132,6 +133,7 @@ pub fn can_execute_for_tab(
         | AppAction::ToggleHidden
         | AppAction::ToggleTheme
         | AppAction::SetAccentColor(_)
+        | AppAction::SetLanguage(_)
         | AppAction::ToggleSidebar
         | AppAction::SortBy(_)
         | AppAction::ToggleConfirmTrash

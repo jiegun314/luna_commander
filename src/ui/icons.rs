@@ -131,7 +131,7 @@ fn ghost_button_impl(
         } else {
             Some(
                 ui.painter()
-                    .layout_no_wrap(label.to_string(), text_font, text_fg),
+                    .layout_no_wrap(label.to_string(), text_font.clone(), text_fg),
             )
         };
         let total_w = icon_galley.size().x
@@ -148,11 +148,7 @@ fn ghost_button_impl(
         ui.painter().galley(icon_pos, icon_galley, icon_fg);
 
         if let Some(tg) = text_galley {
-            let text_center_y = if tg.mesh_bounds.is_positive() {
-                tg.mesh_bounds.center().y
-            } else {
-                tg.size().y * 0.5
-            };
+            let text_center_y = text_optical_center_y(ui, text_font, label);
             let text_pos = egui::pos2(start_x + icon_w + gap, rect.center().y - text_center_y);
             ui.painter().galley(text_pos, tg, text_fg);
         }
@@ -254,7 +250,31 @@ pub fn icon_colored(icon: Icon, size: f32, color: Color32) -> RichText {
     icon_rich_text(icon, size).color(color)
 }
 
-/// Paints already-laid-out icon and label galleys optically centered by `mesh_bounds.center().y`.
+/// Returns a stable optical vertical center offset (`y` relative to galley origin) for a label
+/// rendered with `font`.
+///
+/// Using the bounding box of a fixed reference glyph (`"H"` for Latin-only labels, `"中"` when
+/// CJK characters are present) ensures that:
+/// - Words with descenders (`Copy`, `Preview`) and words without (`Tab`, `Close`, `Move`) share
+///   one exact baseline and align their cap-height center with Lucide icons.
+/// - Pure CJK labels remain optically centered on their em-box.
+pub fn text_optical_center_y(ui: &egui::Ui, font: FontId, text: &str) -> f32 {
+    let ref_str = if text.chars().any(|c| c as u32 >= 0x2E80) {
+        "中"
+    } else {
+        "H"
+    };
+    let ref_galley = ui
+        .painter()
+        .layout_no_wrap(ref_str.to_string(), font, Color32::TRANSPARENT);
+    if ref_galley.mesh_bounds.is_positive() {
+        ref_galley.mesh_bounds.center().y
+    } else {
+        ref_galley.size().y * 0.5
+    }
+}
+
+/// Paints already-laid-out icon and label galleys optically centered by glyph bounds.
 #[allow(clippy::too_many_arguments)]
 fn paint_centered_galleys(
     ui: &egui::Ui,
@@ -283,11 +303,18 @@ fn paint_centered_galleys(
         icon_color,
     );
     if let Some(tg) = text_galley {
-        let text_cy = if tg.mesh_bounds.is_positive() {
-            tg.mesh_bounds.center().y
-        } else {
-            tg.size().y * 0.5
-        };
+        let text_cy = tg
+            .job
+            .sections
+            .first()
+            .map(|s| text_optical_center_y(ui, s.format.font_id.clone(), &tg.job.text))
+            .unwrap_or_else(|| {
+                if tg.mesh_bounds.is_positive() {
+                    tg.mesh_bounds.center().y
+                } else {
+                    tg.size().y * 0.5
+                }
+            });
         ui.painter().galley(
             egui::pos2(start_x + icon_w + gap, rect.center().y - text_cy),
             tg,
@@ -365,6 +392,67 @@ pub fn accent_pill_button(
             eff_fg,
             gap,
             None,
+        );
+    }
+    response
+}
+
+/// Renders a compact collapsible sidebar section header with a muted semibold look
+/// (Finder-style: smaller than row items, stronger visual weight via subtle subpixel thickening,
+/// and muted secondary color).
+#[allow(clippy::too_many_arguments)]
+pub fn centered_icon_section_header(
+    ui: &mut egui::Ui,
+    icon: Icon,
+    icon_size: f32,
+    color: Color32,
+    label: &str,
+    text_size: f32,
+    height: f32,
+) -> egui::Response {
+    let gap = 5.0;
+    let pad_x = 5.0;
+    let icon_galley = ui.painter().layout_no_wrap(
+        icon.unicode().to_string(),
+        FontId::new(icon_size, lucide_family()),
+        color,
+    );
+    let text_font = FontId::new(text_size, FontFamily::Proportional);
+    let text_galley = ui
+        .painter()
+        .layout_no_wrap(label.to_string(), text_font.clone(), color);
+    let width = (pad_x * 2.0 + icon_galley.size().x + gap + text_galley.size().x).ceil();
+    let (rect, response) =
+        ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::click());
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    if ui.is_rect_visible(rect) {
+        if response.hovered() {
+            ui.painter().rect_filled(
+                rect,
+                egui::CornerRadius::same(4),
+                ui.visuals().widgets.hovered.weak_bg_fill,
+            );
+        }
+        let icon_w = icon_galley.size().x;
+        let icon_cy = if icon_galley.mesh_bounds.is_positive() {
+            icon_galley.mesh_bounds.center().y
+        } else {
+            icon_galley.size().y * 0.5
+        };
+        let text_cy = text_optical_center_y(ui, text_font, label);
+        ui.painter().galley(
+            egui::pos2(rect.left() + pad_x, rect.center().y - icon_cy),
+            icon_galley,
+            color,
+        );
+        let text_pos = egui::pos2(rect.left() + pad_x + icon_w + gap, rect.center().y - text_cy);
+        ui.painter()
+            .galley(text_pos, text_galley.clone(), color);
+        // Subtle horizontal pass gives crisp semibold weight when no separate bold font is loaded.
+        ui.painter().galley(
+            text_pos + egui::vec2(0.45, 0.0),
+            text_galley,
+            color.gamma_multiply(0.55),
         );
     }
     response
@@ -494,16 +582,13 @@ pub fn paint_centered_icon_label_preview(
     } else {
         icon_galley.size().y * 0.5
     };
-    let name_cy = if name_galley.mesh_bounds.is_positive() {
-        name_galley.mesh_bounds.center().y
-    } else {
-        name_galley.size().y * 0.5
-    };
-    let size_cy = if size_galley.mesh_bounds.is_positive() {
-        size_galley.mesh_bounds.center().y
-    } else {
-        size_galley.size().y * 0.5
-    };
+    let name_cy =
+        text_optical_center_y(ui, FontId::new(text_size, FontFamily::Proportional), name);
+    let size_cy = text_optical_center_y(
+        ui,
+        FontId::monospace((text_size - 1.5).max(10.0)),
+        right_text,
+    );
     let icon_w = icon_galley.size().x;
     ui.painter().galley(
         egui::pos2(rect.left() + 6.0, rect.center().y - icon_cy),
@@ -759,6 +844,7 @@ pub fn menu_icon_for_action(
         AppAction::IncreaseFileListFontSize => Icon::ZoomIn,
         AppAction::DecreaseFileListFontSize => Icon::ZoomOut,
         AppAction::SetAccentColor(_) => Icon::Palette,
+        AppAction::SetLanguage(_) => Icon::Globe,
         _ => return None,
     })
 }

@@ -492,6 +492,23 @@ fn parse_frame_rate_tenths(rate: &str) -> Option<u32> {
     }
 }
 
+/// Extracts a single poster thumbnail frame for a video file using `ffmpeg` (returns `None` if absent/corrupt).
+pub fn load_video_thumbnail(
+    path: &Path,
+    max_dim: u32,
+    custom_ffmpeg_dir: &str,
+) -> Option<(u32, u32, Vec<u8>)> {
+    let ffmpeg_exe = find_media_tool_in("ffmpeg", custom_ffmpeg_dir)?;
+    let cap = max_dim.clamp(64, 256);
+    let poster = extract_video_poster(&ffmpeg_exe, path, "1.0", cap)
+        .or_else(|| extract_video_poster(&ffmpeg_exe, path, "0.0", cap))?;
+    if poster.width > 0 && poster.height > 0 && !poster.rgba.is_empty() {
+        Some((poster.width, poster.height, poster.rgba))
+    } else {
+        None
+    }
+}
+
 fn extract_video_poster(
     ffmpeg_exe: &Path,
     video_path: &Path,

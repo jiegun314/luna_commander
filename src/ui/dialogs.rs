@@ -249,14 +249,14 @@ pub fn render_modal(
                     ui.add_space(14.0);
                     ui.vertical(|ui| {
                         ui.set_max_width(340.0);
-                        modal_title(ui, &style, "新建文件夹");
+                        modal_title(ui, &style, crate::ui::i18n::t(ctx, "新建文件夹", "New Folder"));
                         ui.add_space(4.0);
                         modal_desc(ui, &style, &parent_dir.display().to_string());
                         ui.add_space(10.0);
 
                         let output = crate::ui::centered_singleline(input)
                             .desired_width(ui.available_width())
-                            .hint_text("文件夹名称")
+                            .hint_text(crate::ui::i18n::t(ctx, "文件夹名称", "Folder name"))
                             .show(ui);
 
                         if *just_opened {
@@ -273,11 +273,11 @@ pub fn render_modal(
 
                 ui.add_space(18.0);
                 modal_button_row(ui, |ui| {
-                    if ui.add(modal_primary_button(&style, "创建")).clicked() {
+                    if ui.add(modal_primary_button(&style, crate::ui::i18n::t(ctx, "创建", "Create"))).clicked() {
                         confirm = true;
                     }
                     ui.add_space(8.0);
-                    if ui.add(modal_secondary_button(&style, "取消")).clicked() {
+                    if ui.add(modal_secondary_button(&style, crate::ui::i18n::t(ctx, "取消", "Cancel"))).clicked() {
                         cancel = true;
                     }
                 });
@@ -328,12 +328,20 @@ pub fn render_modal(
                     ui.add_space(14.0);
                     ui.vertical(|ui| {
                         ui.set_max_width(340.0);
-                        modal_title(ui, &style, &format!("重命名 “{original_name}”"));
+                        let title = match crate::ui::i18n::current_language(ctx) {
+                            crate::state::persist::Language::ZhCn => {
+                                format!("重命名 “{original_name}”")
+                            }
+                            crate::state::persist::Language::EnUs => {
+                                format!("Rename “{original_name}”")
+                            }
+                        };
+                        modal_title(ui, &style, &title);
                         ui.add_space(10.0);
 
                         let mut output = crate::ui::centered_singleline(input)
                             .desired_width(ui.available_width())
-                            .hint_text("新名称")
+                            .hint_text(crate::ui::i18n::t(ctx, "新名称", "New name"))
                             .show(ui);
 
                         if *just_opened {
@@ -356,11 +364,11 @@ pub fn render_modal(
 
                 ui.add_space(18.0);
                 modal_button_row(ui, |ui| {
-                    if ui.add(modal_primary_button(&style, "重命名")).clicked() {
+                    if ui.add(modal_primary_button(&style, crate::ui::i18n::t(ctx, "重命名", "Rename"))).clicked() {
                         confirm = true;
                     }
                     ui.add_space(8.0);
-                    if ui.add(modal_secondary_button(&style, "取消")).clicked() {
+                    if ui.add(modal_secondary_button(&style, crate::ui::i18n::t(ctx, "取消", "Cancel"))).clicked() {
                         cancel = true;
                     }
                 });
@@ -406,17 +414,25 @@ pub fn render_modal(
                                 .file_name()
                                 .map(|n| n.to_string_lossy().into_owned())
                                 .unwrap_or_else(|| paths[0].to_string_lossy().into_owned());
-                            modal_title(
-                                ui,
-                                &style,
-                                &format!("确定将 “{name}” 移入废纸篓吗？"),
-                            );
+                            let title = match crate::ui::i18n::current_language(ctx) {
+                                crate::state::persist::Language::ZhCn => {
+                                    format!("确定将 “{name}” 移入废纸篓吗？")
+                                }
+                                crate::state::persist::Language::EnUs => {
+                                    format!("Move “{name}” to Trash?")
+                                }
+                            };
+                            modal_title(ui, &style, &title);
                         } else {
-                            modal_title(
-                                ui,
-                                &style,
-                                &format!("确定将这 {} 个项目移入废纸篓吗？", paths.len()),
-                            );
+                            let title = match crate::ui::i18n::current_language(ctx) {
+                                crate::state::persist::Language::ZhCn => {
+                                    format!("确定将这 {} 个项目移入废纸篓吗？", paths.len())
+                                }
+                                crate::state::persist::Language::EnUs => {
+                                    format!("Move {} items to Trash?", paths.len())
+                                }
+                            };
+                            modal_title(ui, &style, &title);
                             ui.add_space(6.0);
                             const PREVIEW_LIMIT: usize = 5;
                             for p in paths.iter().take(PREVIEW_LIMIT) {
@@ -427,16 +443,21 @@ pub fn render_modal(
                                 modal_desc(ui, &style, &format!("• {name}"));
                             }
                             if paths.len() > PREVIEW_LIMIT {
-                                modal_desc(
-                                    ui,
-                                    &style,
-                                    &format!("……以及另外 {} 项", paths.len() - PREVIEW_LIMIT),
-                                );
+                                let extra = paths.len() - PREVIEW_LIMIT;
+                                let more = match crate::ui::i18n::current_language(ctx) {
+                                    crate::state::persist::Language::ZhCn => {
+                                        format!("……以及另外 {extra} 项")
+                                    }
+                                    crate::state::persist::Language::EnUs => {
+                                        format!("…and {extra} more items")
+                                    }
+                                };
+                                modal_desc(ui, &style, &more);
                             }
                         }
 
                         ui.add_space(6.0);
-                        modal_desc(ui, &style, "移入回收站。");
+                        modal_desc(ui, &style, crate::ui::i18n::t(ctx, "移入回收站。", "Move to Trash."));
                     });
                 });
 
@@ -444,11 +465,11 @@ pub fn render_modal(
                 let mut confirm = enter_pressed;
                 let mut cancel = false;
                 modal_button_row(ui, |ui| {
-                    if ui.add(modal_destructive_button(&style, "移入回收站")).clicked() {
+                    if ui.add(modal_destructive_button(&style, crate::ui::i18n::t(ctx, "移入回收站", "Move to Trash"))).clicked() {
                         confirm = true;
                     }
                     ui.add_space(8.0);
-                    if ui.add(modal_secondary_button(&style, "取消")).clicked() {
+                    if ui.add(modal_secondary_button(&style, crate::ui::i18n::t(ctx, "取消", "Cancel"))).clicked() {
                         cancel = true;
                     }
                 });
@@ -474,7 +495,11 @@ pub fn render_modal(
                 target_dir,
                 sources,
             } => {
-                let verb = if *is_move { "移动" } else { "复制" };
+                let verb = if *is_move {
+                    crate::ui::i18n::t(ctx, "移动", "Move")
+                } else {
+                    crate::ui::i18n::t(ctx, "复制", "Copy")
+                };
                 let badge_icon = if *is_move {
                     Icon::FolderInput
                 } else {
@@ -490,11 +515,15 @@ pub fn render_modal(
                     ui.add_space(14.0);
                     ui.vertical(|ui| {
                         ui.set_max_width(360.0);
-                        modal_title(
-                            ui,
-                            &style,
-                            &format!("确定{verb} {} 个项目吗？", sources.len()),
-                        );
+                        let title = match crate::ui::i18n::current_language(ctx) {
+                            crate::state::persist::Language::ZhCn => {
+                                format!("确定{verb} {} 个项目吗？", sources.len())
+                            }
+                            crate::state::persist::Language::EnUs => {
+                                format!("{verb} {} items?", sources.len())
+                            }
+                        };
+                        modal_title(ui, &style, &title);
                         ui.add_space(6.0);
                         modal_desc(ui, &style, &format!("→ {}", target_dir.display()));
                     });
@@ -508,7 +537,7 @@ pub fn render_modal(
                         confirm = true;
                     }
                     ui.add_space(8.0);
-                    if ui.add(modal_secondary_button(&style, "取消")).clicked() {
+                    if ui.add(modal_secondary_button(&style, crate::ui::i18n::t(ctx, "取消", "Cancel"))).clicked() {
                         cancel = true;
                     }
                 });
@@ -540,9 +569,23 @@ pub fn render_modal(
                         .file_name()
                         .map(|n| n.to_string_lossy().into_owned())
                         .unwrap_or_else(|| sources[0].display().to_string());
-                    format!("将 “{name}” 复制或移动到目标位置？")
+                    match crate::ui::i18n::current_language(ctx) {
+                        crate::state::persist::Language::ZhCn => {
+                            format!("将 “{name}” 复制或移动到目标位置？")
+                        }
+                        crate::state::persist::Language::EnUs => {
+                            format!("Copy or move “{name}” to destination?")
+                        }
+                    }
                 } else {
-                    format!("将 {} 个项目复制或移动到目标位置？", sources.len())
+                    match crate::ui::i18n::current_language(ctx) {
+                        crate::state::persist::Language::ZhCn => {
+                            format!("将 {} 个项目复制或移动到目标位置？", sources.len())
+                        }
+                        crate::state::persist::Language::EnUs => {
+                            format!("Copy or move {} items to destination?", sources.len())
+                        }
+                    }
                 };
                 ui.horizontal(|ui| {
                     modal_icon_badge(
@@ -564,15 +607,15 @@ pub fn render_modal(
                 let mut chosen_move: Option<bool> = if enter_pressed { Some(false) } else { None };
                 let mut cancel = false;
                 modal_button_row(ui, |ui| {
-                    if ui.add(modal_primary_button(&style, "复制")).clicked() {
+                    if ui.add(modal_primary_button(&style, crate::ui::i18n::t(ctx, "复制", "Copy"))).clicked() {
                         chosen_move = Some(false);
                     }
                     ui.add_space(8.0);
-                    if ui.add(modal_secondary_button(&style, "移动")).clicked() {
+                    if ui.add(modal_secondary_button(&style, crate::ui::i18n::t(ctx, "移动", "Move"))).clicked() {
                         chosen_move = Some(true);
                     }
                     ui.add_space(8.0);
-                    if ui.add(modal_secondary_button(&style, "取消")).clicked() {
+                    if ui.add(modal_secondary_button(&style, crate::ui::i18n::t(ctx, "取消", "Cancel"))).clicked() {
                         cancel = true;
                     }
                 });
@@ -600,7 +643,11 @@ pub fn render_modal(
                 error,
                 just_opened,
             } => {
-                let kind_label = if conflict.is_dir { "文件夹" } else { "文件" };
+                let kind_label = if conflict.is_dir {
+                    crate::ui::i18n::t(ctx, "文件夹", "folder")
+                } else {
+                    crate::ui::i18n::t(ctx, "文件", "file")
+                };
                 ui.horizontal(|ui| {
                     modal_icon_badge(
                         ui,
@@ -611,40 +658,51 @@ pub fn render_modal(
                     ui.add_space(14.0);
                     ui.vertical(|ui| {
                         ui.set_max_width(390.0);
-                        modal_title(ui, &style, &format!("目标位置已存在同名{kind_label}"));
+                        let title = match crate::ui::i18n::current_language(ctx) {
+                            crate::state::persist::Language::ZhCn => {
+                                format!("目标位置已存在同名{kind_label}")
+                            }
+                            crate::state::persist::Language::EnUs => {
+                                format!("A {kind_label} with the same name already exists")
+                            }
+                        };
+                        modal_title(ui, &style, &title);
                         ui.add_space(4.0);
                         modal_desc(ui, &style, conflict.target_path.to_string_lossy().as_ref());
                     });
                 });
                 ui.add_space(12.0);
 
+                let folder_tag = crate::ui::i18n::t(ctx, "<文件夹>", "<Folder>");
+                let size_prefix = crate::ui::i18n::t(ctx, "大小: ", "Size: ");
+                let mod_prefix = crate::ui::i18n::t(ctx, "修改时间: ", "Modified: ");
                 ui.columns(2, |cols| {
                     cols[0].group(|ui| {
-                        ui.strong("来源");
+                        ui.strong(crate::ui::i18n::t(ctx, "来源", "Source"));
                         ui.weak(conflict.source_path.to_string_lossy().as_ref());
                         ui.label(format!(
-                            "大小: {}",
+                            "{size_prefix}{}",
                             conflict
                                 .source_size
                                 .map(format_bytes)
-                                .unwrap_or_else(|| "<文件夹>".to_string())
+                                .unwrap_or_else(|| folder_tag.to_string())
                         ));
                         ui.label(format!(
-                            "修改时间: {}",
+                            "{mod_prefix}{}",
                             format_modified(conflict.source_modified)
                         ));
                     });
                     cols[1].group(|ui| {
-                        ui.strong("目标");
+                        ui.strong(crate::ui::i18n::t(ctx, "目标", "Destination"));
                         ui.label(format!(
-                            "大小: {}",
+                            "{size_prefix}{}",
                             conflict
                                 .target_size
                                 .map(format_bytes)
-                                .unwrap_or_else(|| "<文件夹>".to_string())
+                                .unwrap_or_else(|| folder_tag.to_string())
                         ));
                         ui.label(format!(
-                            "修改时间: {}",
+                            "{mod_prefix}{}",
                             format_modified(conflict.target_modified)
                         ));
                     });
@@ -655,7 +713,7 @@ pub fn render_modal(
                 if *rename_mode {
                     let output = crate::ui::centered_singleline(rename_input)
                         .desired_width(ui.available_width())
-                        .hint_text("新名称")
+                        .hint_text(crate::ui::i18n::t(ctx, "新名称", "New name"))
                         .show(ui);
 
                     if *just_opened {
@@ -671,16 +729,16 @@ pub fn render_modal(
                     ui.add_space(16.0);
                     let mut submit_rename = enter_pressed;
                     modal_button_row(ui, |ui| {
-                        if ui.add(modal_primary_button(&style, "应用重命名")).clicked() {
+                        if ui.add(modal_primary_button(&style, crate::ui::i18n::t(ctx, "应用重命名", "Apply Rename"))).clicked() {
                             submit_rename = true;
                         }
                         ui.add_space(8.0);
-                        if ui.add(modal_secondary_button(&style, "建议名称")).clicked() {
+                        if ui.add(modal_secondary_button(&style, crate::ui::i18n::t(ctx, "建议名称", "Suggest"))).clicked() {
                             *rename_input = conflict.suggested_name.clone();
                             *error = None;
                         }
                         ui.add_space(8.0);
-                        if ui.add(modal_secondary_button(&style, "返回")).clicked() {
+                        if ui.add(modal_secondary_button(&style, crate::ui::i18n::t(ctx, "返回", "Back"))).clicked() {
                             *rename_mode = false;
                             *error = None;
                         }
@@ -716,28 +774,28 @@ pub fn render_modal(
                     });
 
                     modal_button_row(ui, |ui| {
-                        if ui.add(modal_primary_button(&style, "覆盖 (O)")).clicked() {
+                        if ui.add(modal_primary_button(&style, crate::ui::i18n::t(ctx, "覆盖 (O)", "Overwrite (O)"))).clicked() {
                             chosen = Some(ConflictResolution::Overwrite);
                         }
                         ui.add_space(8.0);
-                        if ui.add(modal_secondary_button(&style, "全部覆盖 (A)")).clicked() {
+                        if ui.add(modal_secondary_button(&style, crate::ui::i18n::t(ctx, "全部覆盖 (A)", "Overwrite All (A)"))).clicked() {
                             chosen = Some(ConflictResolution::OverwriteAll);
                         }
                         ui.add_space(8.0);
-                        if ui.add(modal_secondary_button(&style, "跳过 (S)")).clicked() {
+                        if ui.add(modal_secondary_button(&style, crate::ui::i18n::t(ctx, "跳过 (S)", "Skip (S)"))).clicked() {
                             chosen = Some(ConflictResolution::Skip);
                         }
                         ui.add_space(8.0);
-                        if ui.add(modal_secondary_button(&style, "全部跳过 (K)")).clicked() {
+                        if ui.add(modal_secondary_button(&style, crate::ui::i18n::t(ctx, "全部跳过 (K)", "Skip All (K)"))).clicked() {
                             chosen = Some(ConflictResolution::SkipAll);
                         }
                         ui.add_space(8.0);
-                        if ui.add(modal_secondary_button(&style, "重命名 (R)")).clicked() {
+                        if ui.add(modal_secondary_button(&style, crate::ui::i18n::t(ctx, "重命名 (R)", "Rename (R)"))).clicked() {
                             *rename_mode = true;
                             *just_opened = true;
                         }
                         ui.add_space(8.0);
-                        if ui.add(modal_secondary_button(&style, "取消任务 (Esc)")).clicked() {
+                        if ui.add(modal_secondary_button(&style, crate::ui::i18n::t(ctx, "取消任务 (Esc)", "Cancel Task (Esc)"))).clicked() {
                             chosen = Some(ConflictResolution::CancelTask);
                         }
                     });
@@ -770,18 +828,22 @@ pub fn render_modal(
                     );
                     ui.add_space(12.0);
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                        modal_title(ui, &style, "批量重命名");
+                        modal_title(ui, &style, crate::ui::i18n::t(ctx, "批量重命名", "Multi-Rename"));
                     });
                 });
                 ui.add_space(12.0);
                 let mut changed = false;
 
                 crate::ui::centered_row(ui, 28.0, |ui| {
-                    ui.label("匹配模式 (正则):");
+                    ui.label(crate::ui::i18n::t(ctx, "匹配模式 (正则):", "Pattern (Regex):"));
                     let pat_resp = ui.add(
                         crate::ui::centered_singleline(&mut options.pattern)
                             .desired_width(ui.available_width())
-                            .hint_text(r"例如 photo_(\d+)"),
+                            .hint_text(crate::ui::i18n::t(
+                                ctx,
+                                r"例如 photo_(\d+)",
+                                r"e.g. photo_(\d+)",
+                            )),
                     );
                     if *just_opened {
                         pat_resp.request_focus();
@@ -793,11 +855,15 @@ pub fn render_modal(
                 });
 
                 crate::ui::centered_row(ui, 28.0, |ui| {
-                    ui.label("替换为:          ");
+                    ui.label(crate::ui::i18n::t(ctx, "替换为:", "Replace:"));
                     let rep_resp = ui.add(
                         crate::ui::centered_singleline(&mut options.replacement)
                             .desired_width(ui.available_width())
-                            .hint_text(r"例如 img_$1"),
+                            .hint_text(crate::ui::i18n::t(
+                                ctx,
+                                r"例如 img_$1",
+                                r"e.g. img_$1",
+                            )),
                     );
                     if rep_resp.changed() {
                         changed = true;
@@ -806,19 +872,19 @@ pub fn render_modal(
 
                 ui.horizontal(|ui| {
                     if ui
-                        .checkbox(&mut options.case_insensitive, "忽略大小写")
+                        .checkbox(&mut options.case_insensitive, crate::ui::i18n::t(ctx, "忽略大小写", "Case insensitive"))
                         .changed()
                     {
                         changed = true;
                     }
                     if ui
-                        .checkbox(&mut options.replace_all, "全部替换")
+                        .checkbox(&mut options.replace_all, crate::ui::i18n::t(ctx, "全部替换", "Replace all"))
                         .changed()
                     {
                         changed = true;
                     }
                     if ui
-                        .checkbox(&mut options.stem_only, "仅修改主文件名 (保留扩展名)")
+                        .checkbox(&mut options.stem_only, crate::ui::i18n::t(ctx, "仅修改主文件名 (保留扩展名)", "Stem only (keep extension)"))
                         .changed()
                     {
                         changed = true;
@@ -830,10 +896,15 @@ pub fn render_modal(
                 }
 
                 if let Some(ref err) = plan.regex_error {
-                    ui.colored_label(
-                        Color32::from_rgb(220, 90, 90),
-                        format!("正则表达式错误: {err}"),
-                    );
+                    let msg = match crate::ui::i18n::current_language(ctx) {
+                        crate::state::persist::Language::ZhCn => {
+                            format!("正则表达式错误: {err}")
+                        }
+                        crate::state::persist::Language::EnUs => {
+                            format!("Regex error: {err}")
+                        }
+                    };
+                    ui.colored_label(Color32::from_rgb(220, 90, 90), msg);
                 } else {
                     let valid_count = plan
                         .rows
@@ -851,15 +922,26 @@ pub fn render_modal(
                         })
                         .count();
                     if error_count > 0 {
-                        ui.colored_label(
-                            Color32::from_rgb(220, 90, 90),
-                            format!("{valid_count} 项就绪，{error_count} 项存在错误或冲突"),
-                        );
+                        let msg = match crate::ui::i18n::current_language(ctx) {
+                            crate::state::persist::Language::ZhCn => {
+                                format!("{valid_count} 项就绪，{error_count} 项存在错误或冲突")
+                            }
+                            crate::state::persist::Language::EnUs => {
+                                format!("{valid_count} ready, {error_count} with errors or conflicts")
+                            }
+                        };
+                        ui.colored_label(Color32::from_rgb(220, 90, 90), msg);
                     } else {
-                        ui.weak(format!(
-                            "共 {} 项，将重命名 {valid_count} 项",
-                            plan.rows.len()
-                        ));
+                        let total = plan.rows.len();
+                        let msg = match crate::ui::i18n::current_language(ctx) {
+                            crate::state::persist::Language::ZhCn => {
+                                format!("共 {total} 项，将重命名 {valid_count} 项")
+                            }
+                            crate::state::persist::Language::EnUs => {
+                                format!("{total} total, {valid_count} to rename")
+                            }
+                        };
+                        ui.weak(msg);
                     }
                 }
 
@@ -879,13 +961,13 @@ pub fn render_modal(
                             .column(egui_extras::Column::remainder().at_least(120.0))
                             .header(20.0, |mut header| {
                                 header.col(|ui| {
-                                    ui.strong("原名称");
+                                    ui.strong(crate::ui::i18n::t(ctx, "原名称", "Old Name"));
                                 });
                                 header.col(|ui| {
-                                    ui.strong("新名称");
+                                    ui.strong(crate::ui::i18n::t(ctx, "新名称", "New Name"));
                                 });
                                 header.col(|ui| {
-                                    ui.strong("状态");
+                                    ui.strong(crate::ui::i18n::t(ctx, "状态", "Status"));
                                 });
                             })
                             .body(|body| {
@@ -893,32 +975,58 @@ pub fn render_modal(
                                     let Some(item) = plan.rows.get(row.index()) else {
                                         return;
                                     };
+                                    let lang = crate::ui::i18n::current_language(ctx);
                                     let (status_text, color) = match &item.status {
-                                        RenameItemStatus::Unchanged => {
-                                            ("未变更".to_string(), Color32::GRAY)
-                                        }
+                                        RenameItemStatus::Unchanged => (
+                                            crate::ui::i18n::tr(lang, "未变更", "Unchanged")
+                                                .to_string(),
+                                            Color32::GRAY,
+                                        ),
                                         RenameItemStatus::Valid => (
-                                            "就绪".to_string(),
+                                            crate::ui::i18n::tr(lang, "就绪", "Ready").to_string(),
                                             Color32::from_rgb(100, 200, 120),
                                         ),
                                         RenameItemStatus::EmptyName => (
-                                            "名称为空".to_string(),
+                                            crate::ui::i18n::tr(lang, "名称为空", "Empty name")
+                                                .to_string(),
                                             Color32::from_rgb(220, 90, 90),
                                         ),
                                         RenameItemStatus::InvalidPath(e) => (
-                                            format!("无效: {e}"),
+                                            match lang {
+                                                crate::state::persist::Language::ZhCn => {
+                                                    format!("无效: {e}")
+                                                }
+                                                crate::state::persist::Language::EnUs => {
+                                                    format!("Invalid: {e}")
+                                                }
+                                            },
                                             Color32::from_rgb(220, 90, 90),
                                         ),
                                         RenameItemStatus::InvalidRegex(_) => (
-                                            "正则无效".to_string(),
+                                            crate::ui::i18n::tr(
+                                                lang,
+                                                "正则无效",
+                                                "Invalid regex",
+                                            )
+                                            .to_string(),
                                             Color32::from_rgb(220, 90, 90),
                                         ),
                                         RenameItemStatus::ConflictExisting => (
-                                            "与现有文件冲突".to_string(),
+                                            crate::ui::i18n::tr(
+                                                lang,
+                                                "与现有文件冲突",
+                                                "Conflicts with existing file",
+                                            )
+                                            .to_string(),
                                             Color32::from_rgb(220, 90, 90),
                                         ),
                                         RenameItemStatus::ConflictDuplicate => (
-                                            "目标名称重复".to_string(),
+                                            crate::ui::i18n::tr(
+                                                lang,
+                                                "目标名称重复",
+                                                "Duplicate target name",
+                                            )
+                                            .to_string(),
                                             Color32::from_rgb(220, 90, 90),
                                         ),
                                     };
@@ -954,14 +1062,14 @@ pub fn render_modal(
                     if ui
                         .add_enabled(
                             plan.can_execute(),
-                            modal_primary_button(&style, "执行重命名"),
+                            modal_primary_button(&style, crate::ui::i18n::t(ctx, "执行重命名", "Apply Rename")),
                         )
                         .clicked()
                     {
                         execute = true;
                     }
                     ui.add_space(8.0);
-                    if ui.add(modal_secondary_button(&style, "取消 (Esc)")).clicked() {
+                    if ui.add(modal_secondary_button(&style, crate::ui::i18n::t(ctx, "取消 (Esc)", "Cancel (Esc)"))).clicked() {
                         cancel = true;
                     }
                 });
@@ -993,7 +1101,7 @@ pub fn render_modal(
                     ui.add_space(12.0);
                     ui.vertical(|ui| {
                         ui.add_space(6.0);
-                        modal_title(ui, &style, "快捷键速查");
+                        modal_title(ui, &style, crate::ui::i18n::t(ctx, "快捷键速查", "Keyboard Shortcuts"));
                     });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
                         if modal_close_x_button(ui, &style).clicked() || enter_pressed {
@@ -1008,53 +1116,104 @@ pub fn render_modal(
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         let table_w = (ui.available_width() - 12.0).max(260.0);
-                        for (idx, (group, bindings)) in [
-                            (
-                                "导航与双栏",
-                                &[
-                                    ("Tab", "切换活动面板（左 / 右）"),
-                                    ("Up / Down / PgUp / PgDn / Home / End", "移动光标"),
-                                    ("Enter", "打开目录 / 归档 / 文件"),
-                                    ("Backspace", "返回上级目录 / 退出归档"),
-                                    ("Cmd/Ctrl + L", "编辑路径栏"),
-                                    ("Cmd/Ctrl + R", "刷新当前目录"),
-                                ][..],
-                            ),
-                            (
-                                "选择与标签页",
-                                &[
-                                    ("Space / Insert", "切换选中并下移"),
-                                    ("Cmd/Ctrl + A", "全选当前可见项目"),
-                                    ("Cmd/Ctrl + T / W", "新建 / 关闭标签页"),
-                                    ("Cmd/Ctrl + Tab", "下一个 / 上一个标签页"),
-                                    ("Cmd/Ctrl + G 或 /", "当前目录快速过滤"),
-                                ][..],
-                            ),
-                            (
-                                "文件操作与工具",
-                                &[
-                                    ("F3 / Ctrl+Q", "切换右侧快速预览"),
-                                    ("F4", "使用系统默认程序打开"),
-                                    ("F5 / F6", "复制（或提取）/ 移动到对侧面板"),
-                                    ("F7", "新建文件夹"),
-                                    ("Shift + F4", "新建空白文件"),
-                                    ("F2 / Shift+F6", "重命名项目"),
-                                    ("Cmd/Ctrl + M", "批量重命名工具（正则）"),
-                                    ("Cmd/Ctrl + C / X / V", "复制 / 剪切 / 粘贴文件"),
-                                    ("Alt + F5", "打包压缩为 .zip / .tar.gz"),
-                                    ("Alt + Enter", "查看属性 / 递归统计文件夹大小"),
-                                    ("Alt + ← / →", "目录历史后退 / 前进"),
-                                    ("Cmd/Ctrl + D", "常用目录快速跳转"),
-                                    ("F9", "在当前目录打开系统终端"),
-                                    ("F8 / Delete", "移入系统废纸篓 / 回收站"),
-                                    ("Shift + Delete", "永久删除（二次确认）"),
-                                    ("Cmd/Ctrl + F", "全局递归查找面板"),
-                                ][..],
-                            ),
-                        ]
-                        .into_iter()
-                        .enumerate()
-                        {
+                        let is_en = crate::ui::i18n::current_language(ctx)
+                            == crate::state::persist::Language::EnUs;
+                        let groups: [(&str, &[(&str, &str)]); 3] = if is_en {
+                            [
+                                (
+                                    "Navigation & Dual Panes",
+                                    &[
+                                        ("Tab", "Switch active pane (Left / Right)"),
+                                        ("Up / Down / PgUp / PgDn / Home / End", "Move cursor"),
+                                        ("Enter", "Open folder / archive / file"),
+                                        ("Backspace", "Go to parent folder / exit archive"),
+                                        ("Cmd/Ctrl + L", "Focus path bar"),
+                                        ("Cmd/Ctrl + R", "Refresh active folder"),
+                                    ][..],
+                                ),
+                                (
+                                    "Selection & Tabs",
+                                    &[
+                                        ("Space / Insert", "Toggle selection and move down"),
+                                        ("Cmd/Ctrl + A", "Select all visible items"),
+                                        ("Cmd/Ctrl + T / W", "New / close tab"),
+                                        ("Cmd/Ctrl + Tab", "Next / previous tab"),
+                                        ("Cmd/Ctrl + G or /", "Quick filter current folder"),
+                                    ][..],
+                                ),
+                                (
+                                    "File Operations & Tools",
+                                    &[
+                                        ("F3 / Ctrl+Q", "Toggle right preview panel"),
+                                        ("F4", "Open with system default app"),
+                                        ("F5 / F6", "Copy (or extract) / move to opposite pane"),
+                                        ("F7", "New folder"),
+                                        ("Shift + F4", "New blank file"),
+                                        ("F2 / Shift+F6", "Rename item"),
+                                        ("Cmd/Ctrl + M", "Multi-rename tool (Regex)"),
+                                        ("Cmd/Ctrl + C / X / V", "Copy / cut / paste files"),
+                                        ("Alt + F5", "Compress to .zip / .tar.gz"),
+                                        ("Alt + Enter", "Properties / recursive folder size"),
+                                        ("Alt + ← / →", "History back / forward"),
+                                        ("Cmd/Ctrl + D", "Quick jump favorites"),
+                                        ("F9", "Open terminal in active folder"),
+                                        ("F8 / Delete", "Move to OS Trash / Recycle Bin"),
+                                        ("Shift + Delete", "Permanent delete (confirm)"),
+                                        ("Cmd/Ctrl + F", "Recursive global search"),
+                                    ][..],
+                                ),
+                            ]
+                        } else {
+                            [
+                                (
+                                    "导航与双栏",
+                                    &[
+                                        ("Tab", "切换活动面板（左 / 右）"),
+                                        ("Up / Down / PgUp / PgDn / Home / End", "移动光标"),
+                                        ("Enter", "打开目录 / 归档 / 文件"),
+                                        ("Backspace", "返回上级目录 / 退出归档"),
+                                        ("Cmd/Ctrl + L", "编辑路径栏"),
+                                        ("Cmd/Ctrl + R", "刷新当前目录"),
+                                    ][..],
+                                ),
+                                (
+                                    "选择与标签页",
+                                    &[
+                                        ("Space / Insert", "切换选中并下移"),
+                                        ("Cmd/Ctrl + A", "全选当前可见项目"),
+                                        ("Cmd/Ctrl + T / W", "新建 / 关闭标签页"),
+                                        ("Cmd/Ctrl + Tab", "下一个 / 上一个标签页"),
+                                        ("Cmd/Ctrl + G 或 /", "当前目录快速过滤"),
+                                    ][..],
+                                ),
+                                (
+                                    "文件操作与工具",
+                                    &[
+                                        ("F3 / Ctrl+Q", "切换右侧快速预览"),
+                                        ("F4", "使用系统默认程序打开"),
+                                        ("F5 / F6", "复制（或提取）/ 移动到对侧面板"),
+                                        ("F7", "新建文件夹"),
+                                        ("Shift + F4", "新建空白文件"),
+                                        ("F2 / Shift+F6", "重命名项目"),
+                                        ("Cmd/Ctrl + M", "批量重命名工具（正则）"),
+                                        ("Cmd/Ctrl + C / X / V", "复制 / 剪切 / 粘贴文件"),
+                                        ("Alt + F5", "打包压缩为 .zip / .tar.gz"),
+                                        ("Alt + Enter", "查看属性 / 递归统计文件夹大小"),
+                                        ("Alt + ← / →", "目录历史后退 / 前进"),
+                                        ("Cmd/Ctrl + D", "常用目录快速跳转"),
+                                        ("F9", "在当前目录打开系统终端"),
+                                        ("F8 / Delete", "移入系统废纸篓 / 回收站"),
+                                        ("Shift + Delete", "永久删除（二次确认）"),
+                                        ("Cmd/Ctrl + F", "全局递归查找面板"),
+                                    ][..],
+                                ),
+                            ]
+                        };
+                        let table_headers = (
+                            crate::ui::i18n::t(ctx, "快捷键", "Shortcut"),
+                            crate::ui::i18n::t(ctx, "功能说明", "Description"),
+                        );
+                        for (idx, (group, bindings)) in groups.into_iter().enumerate() {
                             if idx > 0 {
                                 ui.add_space(12.0);
                             }
@@ -1065,7 +1224,7 @@ pub fn render_modal(
                                 table_w,
                                 248.0,
                                 26.0,
-                                ("快捷键", "功能说明"),
+                                table_headers,
                                 bindings,
                                 border_color,
                                 header_fill,
@@ -1096,16 +1255,20 @@ pub fn render_modal(
                         );
                         ui.add_space(3.0);
                         ui.label(
-                            egui::RichText::new(format!(
-                                "版本 v{}  ·  Rust 2024 Edition",
-                                env!("CARGO_PKG_VERSION")
-                            ))
+                            egui::RichText::new(match crate::ui::i18n::current_language(ctx) {
+                                crate::state::persist::Language::ZhCn => {
+                                    format!("版本 v{}  ·  Rust 2024 Edition", env!("CARGO_PKG_VERSION"))
+                                }
+                                crate::state::persist::Language::EnUs => {
+                                    format!("Version v{}  ·  Rust 2024 Edition", env!("CARGO_PKG_VERSION"))
+                                }
+                            })
                             .size(12.5)
                             .color(style.description_color),
                         );
                         ui.add_space(2.0);
                         ui.label(
-                            egui::RichText::new("跨平台双栏文件管理器（macOS / Windows / Linux）")
+                            egui::RichText::new(crate::ui::i18n::t(ctx, "跨平台双栏文件管理器（macOS / Windows / Linux）", "Cross-platform dual-pane file manager (macOS / Windows / Linux)"))
                                 .size(12.5)
                                 .color(style.description_color),
                         );
@@ -1119,25 +1282,43 @@ pub fn render_modal(
                 });
 
                 ui.add_space(14.0);
-                modal_section_title(ui, &style, "技术栈");
+                modal_section_title(ui, &style, crate::ui::i18n::t(ctx, "技术栈", "Tech Stack"));
                 ui.add_space(6.0);
 
-                let rows = [
-                    ("语言与构建", "Rust 1.101 (2024 Edition) · Cargo"),
-                    ("UI 与渲染", "egui 0.38 · eframe 0.38 · egui_extras 0.38"),
-                    ("图标与字体", "lucide-icons 1.96 · Sarasa SC (Ui / Gothic)"),
-                    ("异步通信", "crossbeam-channel 0.5（后台 I/O 线程解耦）"),
-                    ("系统与监听", "notify 8.2 · trash 5.4 · directories 6"),
-                    ("媒体与文档", "image 0.25 · kamadak-exif 0.6 · lofty 0.26 · egui_commonmark 0.27 · PDF"),
-                    ("归档处理", "zip 9.9 · flate2 1.1 · tar 0.4 · 7z (bsdtar)"),
-                    ("状态持久化", "serde 1.0 · serde_json 1.0"),
-                ];
+                let is_en = crate::ui::i18n::current_language(ctx)
+                    == crate::state::persist::Language::EnUs;
+                let rows = if is_en {
+                    [
+                        ("Language & Build", "Rust 1.101 (2024 Edition) · Cargo"),
+                        ("UI & Rendering", "egui 0.38 · eframe 0.38 · egui_extras 0.38"),
+                        ("Icons & Fonts", "lucide-icons 1.96 · Sarasa SC (Ui / Gothic)"),
+                        ("Async I/O", "crossbeam-channel 0.5 (background I/O workers)"),
+                        ("OS & Watch", "notify 8.2 · trash 5.4 · directories 6"),
+                        ("Media & Docs", "image 0.25 · kamadak-exif 0.6 · lofty 0.26 · egui_commonmark 0.27 · PDF"),
+                        ("Archives", "zip 9.9 · flate2 1.1 · tar 0.4 · 7z (bsdtar)"),
+                        ("Persistence", "serde 1.0 · serde_json 1.0"),
+                    ]
+                } else {
+                    [
+                        ("语言与构建", "Rust 1.101 (2024 Edition) · Cargo"),
+                        ("UI 与渲染", "egui 0.38 · eframe 0.38 · egui_extras 0.38"),
+                        ("图标与字体", "lucide-icons 1.96 · Sarasa SC (Ui / Gothic)"),
+                        ("异步通信", "crossbeam-channel 0.5（后台 I/O 线程解耦）"),
+                        ("系统与监听", "notify 8.2 · trash 5.4 · directories 6"),
+                        ("媒体与文档", "image 0.25 · kamadak-exif 0.6 · lofty 0.26 · egui_commonmark 0.27 · PDF"),
+                        ("归档处理", "zip 9.9 · flate2 1.1 · tar 0.4 · 7z (bsdtar)"),
+                        ("状态持久化", "serde 1.0 · serde_json 1.0"),
+                    ]
+                };
                 render_bordered_two_col_table(
                     ui,
                     ui.available_width(),
                     112.0,
                     26.0,
-                    ("模块", "技术实现"),
+                    (
+                        crate::ui::i18n::t(ctx, "模块", "Module"),
+                        crate::ui::i18n::t(ctx, "技术实现", "Implementation"),
+                    ),
                     &rows,
                     border_color,
                     header_fill,
@@ -1148,12 +1329,12 @@ pub fn render_modal(
                 ui.add_space(14.0);
 
                 ui.horizontal(|ui| {
-                    modal_section_title(ui, &style, "在线更新 (GitHub Releases)");
+                    modal_section_title(ui, &style, crate::ui::i18n::t(ctx, "在线更新 (GitHub Releases)", "Updates (GitHub Releases)"));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let releases_url =
                             format!("https://github.com/{GITHUB_OWNER}/{GITHUB_REPO}/releases");
                         if ui
-                            .link(egui::RichText::new("打开发布页").size(12.5))
+                            .link(egui::RichText::new(crate::ui::i18n::t(ctx, "打开发布页", "Releases")).size(12.5))
                             .clicked()
                         {
                             action = DialogAction::OpenUrl(releases_url);
@@ -1163,14 +1344,18 @@ pub fn render_modal(
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
                     ui.label(
-                        egui::RichText::new("镜像前缀 (可选):")
+                        egui::RichText::new(crate::ui::i18n::t(ctx, "镜像前缀 (可选):", "Mirror Prefix (Optional):"))
                             .size(12.5)
                             .color(style.description_color),
                     );
                     let mirror_resp = ui.add_sized(
                         [250.0, 26.0],
                         crate::ui::centered_singleline(update_mirror_input)
-                            .hint_text("例如 https://ghfast.top/"),
+                            .hint_text(crate::ui::i18n::t(
+                                ctx,
+                                "例如 https://ghfast.top/",
+                                "e.g. https://ghfast.top/",
+                            )),
                     );
                     if mirror_resp.changed() && matches!(action, DialogAction::None) {
                         action = DialogAction::MirrorInputChanged;
@@ -1182,7 +1367,7 @@ pub fn render_modal(
                             | UpdateStatus::Extracting { .. }
                     );
                     if ui
-                        .add_enabled(!is_busy, modal_primary_button(&style, "检查更新"))
+                        .add_enabled(!is_busy, modal_primary_button(&style, crate::ui::i18n::t(ctx, "检查更新", "Check for Updates")))
                         .clicked()
                     {
                         action = DialogAction::CheckForUpdates;
@@ -1192,9 +1377,11 @@ pub fn render_modal(
                 match update_status {
                     UpdateStatus::Idle => {
                         ui.label(
-                            egui::RichText::new(
+                            egui::RichText::new(crate::ui::i18n::t(
+                                ctx,
                                 "支持自动读取环境变量代理（HTTPS_PROXY / HTTP_PROXY）及可选镜像加速（自动记住）。",
-                            )
+                                "Supports HTTPS_PROXY / HTTP_PROXY environment variables and an optional mirror prefix (saved automatically).",
+                            ))
                             .size(12.0)
                             .color(style.description_color),
                         );
@@ -1203,23 +1390,37 @@ pub fn render_modal(
                         ui.horizontal(|ui| {
                             ui.spinner();
                             ui.label(
-                                egui::RichText::new("正在连接 GitHub 检查最新版本...")
-                                    .size(12.5)
-                                    .color(style.description_color),
+                                egui::RichText::new(crate::ui::i18n::t(
+                                    ctx,
+                                    "正在连接 GitHub 检查最新版本...",
+                                    "Connecting to GitHub to check for updates...",
+                                ))
+                                .size(12.5)
+                                .color(style.description_color),
                             );
                         });
                     }
                     UpdateStatus::UpToDate { checked_version } => {
-                        ui.colored_label(
-                            Color32::from_rgb(46, 160, 67),
-                            format!("当前已是最新版本（v{checked_version}）。"),
-                        );
+                        let msg = match crate::ui::i18n::current_language(ctx) {
+                            crate::state::persist::Language::ZhCn => {
+                                format!("当前已是最新版本（v{checked_version}）。")
+                            }
+                            crate::state::persist::Language::EnUs => {
+                                format!("You are up to date (v{checked_version}).")
+                            }
+                        };
+                        ui.colored_label(Color32::from_rgb(46, 160, 67), msg);
                     }
                     UpdateStatus::Available(info) => {
-                        ui.colored_label(
-                            Color32::from_rgb(46, 160, 67),
-                            format!("发现新版本：{} (v{})", info.tag_name, info.version),
-                        );
+                        let msg = match crate::ui::i18n::current_language(ctx) {
+                            crate::state::persist::Language::ZhCn => {
+                                format!("发现新版本：{} (v{})", info.tag_name, info.version)
+                            }
+                            crate::state::persist::Language::EnUs => {
+                                format!("Update available: {} (v{})", info.tag_name, info.version)
+                            }
+                        };
+                        ui.colored_label(Color32::from_rgb(46, 160, 67), msg);
                         if !info.notes.trim().is_empty() {
                             let preview: String =
                                 info.notes.trim().lines().take(3).collect::<Vec<_>>().join("\n");
@@ -1234,7 +1435,11 @@ pub fn render_modal(
                             ui.add_space(4.0);
                             ui.colored_label(
                                 Color32::from_rgb(230, 180, 75),
-                                "提示：当前处于 macOS 临时隔离沙箱 (App Translocation)，请先在 Finder 中将 Luna Commander.app 移入 /Applications 文件夹后再启用自动替换更新。",
+                                crate::ui::i18n::t(
+                                    ctx,
+                                    "提示：当前处于 macOS 临时隔离沙箱 (App Translocation)，请先在 Finder 中将 Luna Commander.app 移入 /Applications 文件夹后再启用自动替换更新。",
+                                    "Note: Running under macOS App Translocation. Move Luna Commander.app to /Applications in Finder to enable automatic in-place updates.",
+                                ),
                             );
                         }
                         ui.add_space(6.0);
@@ -1247,11 +1452,16 @@ pub fn render_modal(
                                 };
                                 let is_zip = asset.name.to_ascii_lowercase().ends_with(".zip");
                                 if is_zip && install_target.can_install_interactively() {
+                                    let install_btn_label = match crate::ui::i18n::current_language(ctx) {
+                                        crate::state::persist::Language::ZhCn => {
+                                            format!("立即更新并重启{size_text}")
+                                        }
+                                        crate::state::persist::Language::EnUs => {
+                                            format!("Update & Restart{size_text}")
+                                        }
+                                    };
                                     if ui
-                                        .add(modal_primary_button(
-                                            &style,
-                                            &format!("立即更新并重启{size_text}"),
-                                        ))
+                                        .add(modal_primary_button(&style, &install_btn_label))
                                         .clicked()
                                     {
                                         action = DialogAction::StageAndInstallUpdate {
@@ -1265,9 +1475,17 @@ pub fn render_modal(
                                         .add(modal_secondary_button(
                                             &style,
                                             if install_target.can_install_silently_on_exit() {
-                                                "后台暂存（退出自动更新）"
+                                                crate::ui::i18n::t(
+                                                    ctx,
+                                                    "后台暂存（退出自动更新）",
+                                                    "Stage (Update on Exit)",
+                                                )
                                             } else {
-                                                "仅下载并准备更新"
+                                                crate::ui::i18n::t(
+                                                    ctx,
+                                                    "仅下载并准备更新",
+                                                    "Download & Prepare Only",
+                                                )
                                             },
                                         ))
                                         .clicked()
@@ -1279,29 +1497,41 @@ pub fn render_modal(
                                             restart_immediately: false,
                                         };
                                     }
-                                } else if ui
-                                    .add(modal_primary_button(
-                                        &style,
-                                        &format!("下载安装包{size_text}"),
-                                    ))
-                                    .clicked()
-                                {
-                                    action = DialogAction::DownloadUpdate {
-                                        url: asset.download_url.clone(),
-                                        file_name: asset.name.clone(),
+                                } else {
+                                    let dl_btn_label = match crate::ui::i18n::current_language(ctx) {
+                                        crate::state::persist::Language::ZhCn => {
+                                            format!("下载安装包{size_text}")
+                                        }
+                                        crate::state::persist::Language::EnUs => {
+                                            format!("Download Package{size_text}")
+                                        }
                                     };
+                                    if ui
+                                        .add(modal_primary_button(&style, &dl_btn_label))
+                                        .clicked()
+                                    {
+                                        action = DialogAction::DownloadUpdate {
+                                            url: asset.download_url.clone(),
+                                            file_name: asset.name.clone(),
+                                        };
+                                    }
                                 }
                             } else {
                                 ui.label(
-                                    egui::RichText::new(
+                                    egui::RichText::new(crate::ui::i18n::t(
+                                        ctx,
                                         "未匹配到当前平台的预编译安装包，请前往发布页手动下载。",
-                                    )
+                                        "No prebuilt package matched this platform. Please download manually from the release page.",
+                                    ))
                                     .size(12.0)
                                     .color(style.description_color),
                                 );
                             }
                             if ui
-                                .add(modal_secondary_button(&style, "浏览器打开"))
+                                .add(modal_secondary_button(
+                                    &style,
+                                    crate::ui::i18n::t(ctx, "浏览器打开", "Open in Browser"),
+                                ))
                                 .clicked()
                             {
                                 action = DialogAction::OpenUrl(info.html_url.clone());
@@ -1312,14 +1542,25 @@ pub fn render_modal(
                         let frac = total
                             .filter(|&t| t > 0)
                             .map(|t| (*downloaded as f32 / t as f32).clamp(0.0, 1.0));
-                        let label = match total {
-                            Some(t) if *t > 0 => format!(
+                        let label = match (crate::ui::i18n::current_language(ctx), total) {
+                            (crate::state::persist::Language::ZhCn, Some(t)) if *t > 0 => format!(
                                 "正在下载更新包：{} / {} ({:.0}%)",
                                 format_bytes(*downloaded),
                                 format_bytes(*t),
                                 frac.unwrap_or(0.0) * 100.0
                             ),
-                            _ => format!("正在下载更新包：{}", format_bytes(*downloaded)),
+                            (crate::state::persist::Language::EnUs, Some(t)) if *t > 0 => format!(
+                                "Downloading update: {} / {} ({:.0}%)",
+                                format_bytes(*downloaded),
+                                format_bytes(*t),
+                                frac.unwrap_or(0.0) * 100.0
+                            ),
+                            (crate::state::persist::Language::ZhCn, _) => {
+                                format!("正在下载更新包：{}", format_bytes(*downloaded))
+                            }
+                            (crate::state::persist::Language::EnUs, _) => {
+                                format!("Downloading update: {}", format_bytes(*downloaded))
+                            }
                         };
                         ui.horizontal(|ui| {
                             ui.add(
@@ -1328,60 +1569,102 @@ pub fn render_modal(
                                     .text(label),
                             );
                             ui.add_space(8.0);
-                            if ui.add(modal_secondary_button(&style, "取消")).clicked() {
+                            if ui.add(modal_secondary_button(&style, crate::ui::i18n::t(ctx, "取消", "Cancel"))).clicked() {
                                 action = DialogAction::CancelUpdateDownload;
                             }
                         });
                     }
                     UpdateStatus::Extracting { version } => {
+                        let msg = match crate::ui::i18n::current_language(ctx) {
+                            crate::state::persist::Language::ZhCn => {
+                                format!("正在解压并校验更新包 v{version}...")
+                            }
+                            crate::state::persist::Language::EnUs => {
+                                format!("Extracting and verifying update v{version}...")
+                            }
+                        };
                         ui.horizontal(|ui| {
                             ui.spinner();
                             ui.label(
-                                egui::RichText::new(format!(
-                                    "正在解压并校验更新包 v{version}..."
-                                ))
-                                .size(12.5)
-                                .color(style.description_color),
+                                egui::RichText::new(msg)
+                                    .size(12.5)
+                                    .color(style.description_color),
                             );
                         });
                     }
                     UpdateStatus::Downloaded(path) => {
-                        ui.colored_label(
-                            Color32::from_rgb(46, 160, 67),
-                            format!("安装包已保存至：{}", path.display()),
-                        );
+                        let msg = match crate::ui::i18n::current_language(ctx) {
+                            crate::state::persist::Language::ZhCn => {
+                                format!("安装包已保存至：{}", path.display())
+                            }
+                            crate::state::persist::Language::EnUs => {
+                                format!("Package saved to: {}", path.display())
+                            }
+                        };
+                        ui.colored_label(Color32::from_rgb(46, 160, 67), msg);
                         ui.add_space(6.0);
                         if ui
-                            .add(modal_primary_button(&style, "打开下载目录 / 安装包"))
+                            .add(modal_primary_button(
+                                &style,
+                                crate::ui::i18n::t(
+                                    ctx,
+                                    "打开下载目录 / 安装包",
+                                    "Reveal Download / Package",
+                                ),
+                            ))
                             .clicked()
                         {
                             action = DialogAction::RevealDownloadedUpdate(path.clone());
                         }
                     }
                     UpdateStatus::ReadyToInstall(prepared) => {
-                        let hint = if install_target.can_install_silently_on_exit() {
-                            format!(
+                        let hint = match (
+                            crate::ui::i18n::current_language(ctx),
+                            install_target.can_install_silently_on_exit(),
+                        ) {
+                            (crate::state::persist::Language::ZhCn, true) => format!(
                                 "新版本 v{} 已解压校验就绪！可立即重启生效，或关闭软件时自动静默完成更新。",
                                 prepared.version
-                            )
-                        } else {
-                            format!(
+                            ),
+                            (crate::state::persist::Language::ZhCn, false) => format!(
                                 "新版本 v{} 已解压校验就绪！点击下方按钮授权并重启完成更新。",
                                 prepared.version
-                            )
+                            ),
+                            (crate::state::persist::Language::EnUs, true) => format!(
+                                "Version v{} is ready! Restart now to apply, or quit to update silently.",
+                                prepared.version
+                            ),
+                            (crate::state::persist::Language::EnUs, false) => format!(
+                                "Version v{} is ready! Click below to authorize and restart to finish updating.",
+                                prepared.version
+                            ),
                         };
                         ui.colored_label(Color32::from_rgb(46, 160, 67), hint);
                         ui.add_space(6.0);
                         ui.horizontal(|ui| {
                             if ui
-                                .add(modal_primary_button(&style, "立即重启完成更新"))
+                                .add(modal_primary_button(
+                                    &style,
+                                    crate::ui::i18n::t(
+                                        ctx,
+                                        "立即重启完成更新",
+                                        "Restart & Finish Update",
+                                    ),
+                                ))
                                 .clicked()
                             {
                                 action = DialogAction::RestartAndInstallUpdate(prepared.clone());
                             }
                             ui.add_space(8.0);
                             if ui
-                                .add(modal_secondary_button(&style, "打开缓存包目录"))
+                                .add(modal_secondary_button(
+                                    &style,
+                                    crate::ui::i18n::t(
+                                        ctx,
+                                        "打开缓存包目录",
+                                        "Open Cache Folder",
+                                    ),
+                                ))
                                 .clicked()
                             {
                                 action = DialogAction::RevealDownloadedUpdate(
@@ -1391,11 +1674,21 @@ pub fn render_modal(
                         });
                     }
                     UpdateStatus::Error(err) => {
-                        ui.colored_label(Color32::from_rgb(220, 75, 75), format!("更新失败：{err}"));
+                        let msg = match crate::ui::i18n::current_language(ctx) {
+                            crate::state::persist::Language::ZhCn => {
+                                format!("更新失败：{err}")
+                            }
+                            crate::state::persist::Language::EnUs => {
+                                format!("Update failed: {err}")
+                            }
+                        };
+                        ui.colored_label(Color32::from_rgb(220, 75, 75), msg);
                         ui.label(
-                            egui::RichText::new(
+                            egui::RichText::new(crate::ui::i18n::t(
+                                ctx,
                                 "可尝试设置 HTTPS_PROXY 环境变量、填写镜像前缀，或点击右上角“打开发布页”手动下载。",
-                            )
+                                "Try setting HTTPS_PROXY, adding a mirror prefix, or clicking “Releases Page” above to download manually.",
+                            ))
                             .size(12.0)
                             .color(style.description_color),
                         );
@@ -1417,7 +1710,7 @@ pub fn render_modal(
                     ui.add_space(12.0);
                     ui.vertical(|ui| {
                         ui.add_space(6.0);
-                        modal_title(ui, &style, "预览与媒体模块设置");
+                        modal_title(ui, &style, crate::ui::i18n::t(ctx, "预览与媒体模块设置", "Preview & Media Settings"));
                     });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
                         if modal_close_x_button(ui, &style).clicked() {
@@ -1452,12 +1745,12 @@ pub fn render_modal(
                             |ui| {
                                 ui.spacing_mut().item_spacing.y = 4.0;
                                 let tabs: [(usize, Icon, &str, bool); 6] = [
-                                    (0, Icon::FileImage, "图片与 EXIF", draft.image_enabled),
+                                    (0, Icon::FileImage, crate::ui::i18n::t(ctx, "图片与 EXIF", "Image & EXIF"), draft.image_enabled),
                                     (1, Icon::FileText, "Markdown", draft.markdown_enabled),
-                                    (2, Icon::Music, "音频与封面", draft.audio_enabled),
-                                    (3, Icon::Film, "视频预览", draft.video_enabled),
-                                    (4, Icon::BookOpen, "PDF 预览", draft.pdf_enabled),
-                                    (5, Icon::FileArchive, "压缩文件", draft.archive_enabled),
+                                    (2, Icon::Music, crate::ui::i18n::t(ctx, "音频与封面", "Audio & Cover"), draft.audio_enabled),
+                                    (3, Icon::Film, crate::ui::i18n::t(ctx, "视频预览", "Video"), draft.video_enabled),
+                                    (4, Icon::BookOpen, crate::ui::i18n::t(ctx, "PDF 预览", "PDF"), draft.pdf_enabled),
+                                    (5, Icon::FileArchive, crate::ui::i18n::t(ctx, "压缩文件", "Archive"), draft.archive_enabled),
                                 ];
                                 for (idx, icon, label, enabled) in tabs {
                                     let selected = active_tab == idx;
@@ -1517,12 +1810,11 @@ pub fn render_modal(
                                             egui::FontId::proportional(13.0),
                                             text_fg,
                                         );
-                                        let text_center_y = if text_galley.mesh_bounds.is_positive()
-                                        {
-                                            text_galley.mesh_bounds.center().y
-                                        } else {
-                                            text_galley.size().y * 0.5
-                                        };
+                                        let text_center_y = crate::ui::icons::text_optical_center_y(
+                                            ui,
+                                            egui::FontId::proportional(13.0),
+                                            label,
+                                        );
                                         ui.painter().galley(
                                             egui::pos2(
                                                 rect.left() + 31.0,
@@ -1582,28 +1874,28 @@ pub fn render_modal(
                                     0 => {
                                         ui.checkbox(
                                             &mut draft.image_enabled,
-                                            "启用图片预览",
+                                            crate::ui::i18n::t(ctx, "启用图片预览", "Enable Image Preview"),
                                         );
                                         ui.add_space(2.0);
                                         ui.add_enabled_ui(draft.image_enabled, |ui| {
                                             ui.horizontal(|ui| {
                                                 ui.checkbox(
                                                     &mut draft.image_show_exif,
-                                                    "显示 EXIF 信息",
+                                                    crate::ui::i18n::t(ctx, "显示 EXIF 信息", "Show EXIF"),
                                                 );
                                                 ui.add_space(8.0);
                                                 ui.checkbox(
                                                     &mut draft.image_exif_auto_orient,
-                                                    "EXIF 自动旋转",
+                                                    crate::ui::i18n::t(ctx, "EXIF 自动旋转", "Auto-orient EXIF"),
                                                 );
                                             });
                                             ui.checkbox(
                                                 &mut draft.image_auto_play_anim,
-                                                "自动播放动图 (GIF / WebP)",
+                                                crate::ui::i18n::t(ctx, "自动播放动图 (GIF / WebP)", "Auto-play GIF / WebP"),
                                             );
                                             ui.add_space(4.0);
                                             ui.horizontal(|ui| {
-                                                ui.label("最大边长");
+                                                ui.label(crate::ui::i18n::t(ctx, "最大边长", "Max size"));
                                                 for dim in [1024u32, 2048, 4096] {
                                                     if settings_option_pill(
                                                         ui,
@@ -1618,7 +1910,7 @@ pub fn render_modal(
                                                 }
                                             });
                                             ui.horizontal(|ui| {
-                                                ui.label("文件上限");
+                                                ui.label(crate::ui::i18n::t(ctx, "文件上限", "Size limit"));
                                                 ui.add(
                                                     egui::DragValue::new(&mut draft.image_max_mb)
                                                         .range(2..=100)
@@ -1630,18 +1922,18 @@ pub fn render_modal(
                                     1 => {
                                         ui.checkbox(
                                             &mut draft.markdown_enabled,
-                                            "启用 Markdown 渲染",
+                                            crate::ui::i18n::t(ctx, "启用 Markdown 渲染", "Enable Markdown Rendering"),
                                         );
                                         ui.add_space(2.0);
                                         ui.add_enabled_ui(draft.markdown_enabled, |ui| {
                                             ui.checkbox(
                                                 &mut draft.markdown_default_rendered,
-                                                "默认渲染视图",
+                                                crate::ui::i18n::t(ctx, "默认渲染视图", "Default rendered view"),
                                             );
                                         });
                                         ui.add_space(4.0);
                                         ui.horizontal(|ui| {
-                                            ui.label("读取上限");
+                                            ui.label(crate::ui::i18n::t(ctx, "读取上限", "Read limit"));
                                             for kb in [128u32, 256, 512, 1024] {
                                                 if settings_option_pill(
                                                     ui,
@@ -1656,7 +1948,7 @@ pub fn render_modal(
                                             }
                                         });
                                         ui.horizontal(|ui| {
-                                            ui.label("最大行数");
+                                            ui.label(crate::ui::i18n::t(ctx, "最大行数", "Max lines"));
                                             ui.add(
                                                 egui::DragValue::new(&mut draft.text_max_lines)
                                                     .range(200..=10_000)
@@ -1667,17 +1959,17 @@ pub fn render_modal(
                                     2 => {
                                         ui.checkbox(
                                             &mut draft.audio_enabled,
-                                            "启用音频信息提取",
+                                            crate::ui::i18n::t(ctx, "启用音频信息提取", "Enable Audio Metadata"),
                                         );
                                         ui.add_space(2.0);
                                         ui.add_enabled_ui(draft.audio_enabled, |ui| {
                                             ui.checkbox(
                                                 &mut draft.audio_show_cover,
-                                                "显示专辑封面",
+                                                crate::ui::i18n::t(ctx, "显示专辑封面", "Show cover art"),
                                             );
                                             ui.add_space(4.0);
                                             ui.horizontal(|ui| {
-                                                ui.label("封面尺寸");
+                                                ui.label(crate::ui::i18n::t(ctx, "封面尺寸", "Cover size"));
                                                 for sz in [256u32, 512, 768] {
                                                     if settings_option_pill(
                                                         ui,
@@ -1696,24 +1988,24 @@ pub fn render_modal(
                                     3 => {
                                         ui.checkbox(
                                             &mut draft.video_enabled,
-                                            "启用视频预览",
+                                            crate::ui::i18n::t(ctx, "启用视频预览", "Enable Video Preview"),
                                         );
                                         ui.add_space(2.0);
                                         ui.add_enabled_ui(draft.video_enabled, |ui| {
                                             ui.horizontal(|ui| {
                                                 ui.checkbox(
                                                     &mut draft.video_extract_poster,
-                                                    "首帧缩略图",
+                                                    crate::ui::i18n::t(ctx, "首帧缩略图", "Poster frame"),
                                                 );
                                                 ui.add_space(8.0);
                                                 ui.checkbox(
                                                     &mut draft.video_auto_play,
-                                                    "自动静音播放",
+                                                    crate::ui::i18n::t(ctx, "自动静音播放", "Auto-play muted"),
                                                 );
                                             });
                                             ui.add_space(4.0);
                                             ui.horizontal(|ui| {
-                                                ui.label("画面上限");
+                                                ui.label(crate::ui::i18n::t(ctx, "画面上限", "Max width"));
                                                 for dim in [480u32, 640, 960, 1280] {
                                                     if settings_option_pill(
                                                         ui,
@@ -1728,7 +2020,7 @@ pub fn render_modal(
                                                 }
                                             });
                                             ui.horizontal(|ui| {
-                                                ui.label("预览帧率");
+                                                ui.label(crate::ui::i18n::t(ctx, "预览帧率", "Frame rate"));
                                                 for fps in [12u32, 15, 20, 24, 30] {
                                                     if settings_option_pill(
                                                         ui,
@@ -1751,9 +2043,13 @@ pub fn render_modal(
                                                         &mut draft.ffmpeg_custom_dir,
                                                     )
                                                     .desired_width(input_w)
-                                                    .hint_text("自动探测 PATH"),
+                                                    .hint_text(crate::ui::i18n::t(
+                                                        ctx,
+                                                        "自动探测 PATH",
+                                                        "Auto-detect from PATH",
+                                                    )),
                                                 );
-                                                if ui.button("检测").clicked() {
+                                                if ui.button(crate::ui::i18n::t(ctx, "检测", "Detect")).clicked() {
                                                     recheck_ffmpeg = true;
                                                 }
                                             });
@@ -1765,11 +2061,11 @@ pub fn render_modal(
                                         });
                                     }
                                     4 => {
-                                        ui.checkbox(&mut draft.pdf_enabled, "启用 PDF 预览");
+                                        ui.checkbox(&mut draft.pdf_enabled, crate::ui::i18n::t(ctx, "启用 PDF 预览", "Enable PDF Preview"));
                                         ui.add_space(4.0);
                                         ui.add_enabled_ui(draft.pdf_enabled, |ui| {
                                             ui.horizontal(|ui| {
-                                                ui.label("渲染清晰度");
+                                                ui.label(crate::ui::i18n::t(ctx, "渲染清晰度", "Resolution"));
                                                 for dim in [1024u32, 1600, 2048] {
                                                     if settings_option_pill(
                                                         ui,
@@ -1788,13 +2084,15 @@ pub fn render_modal(
                                     5 => {
                                         ui.checkbox(
                                             &mut draft.archive_enabled,
-                                            "启用压缩文件预览 (.zip / .tar.gz / .tgz / .7z)",
+                                            crate::ui::i18n::t(ctx, "启用压缩文件预览 (.zip / .tar.gz / .tgz / .7z)", "Enable Archive Preview (.zip / .tar.gz / .tgz / .7z)"),
                                         );
                                         ui.add_space(4.0);
                                         ui.label(
-                                            egui::RichText::new(
+                                            egui::RichText::new(crate::ui::i18n::t(
+                                                ctx,
                                                 "预览面板内支持多级目录浏览、拖动解压及右键解压到对侧面板。\n7z 格式在 macOS/Windows 上通过系统自带 bsdtar / tar 调用，无额外依赖。",
-                                            )
+                                                "Supports nested folder browsing, drag-to-extract, and context-menu extract to the opposite pane.\n7z archives use the system bsdtar / tar on macOS and Windows with no extra dependencies.",
+                                            ))
                                             .size(12.0)
                                             .color(style.description_color),
                                         );
@@ -1811,21 +2109,24 @@ pub fn render_modal(
                 let mut reset_defaults = false;
                 modal_button_row(ui, |ui| {
                     if ui
-                        .add(modal_primary_button(&style, "保存"))
+                        .add(modal_primary_button(&style, crate::ui::i18n::t(ctx, "保存", "Save")))
                         .clicked()
                     {
                         save_clicked = true;
                     }
                     ui.add_space(8.0);
                     if ui
-                        .add(modal_secondary_button(&style, "重置默认"))
+                        .add(modal_secondary_button(&style, crate::ui::i18n::t(ctx, "重置默认", "Reset Defaults")))
                         .clicked()
                     {
                         reset_defaults = true;
                     }
                     ui.add_space(8.0);
                     if ui
-                        .add(modal_secondary_button(&style, "取消"))
+                        .add(modal_secondary_button(
+                            &style,
+                            crate::ui::i18n::t(ctx, "取消", "Cancel"),
+                        ))
                         .clicked()
                     {
                         close_clicked = true;
@@ -1866,7 +2167,7 @@ pub fn render_modal(
                     );
                     ui.add_space(12.0);
                     ui.vertical(|ui| {
-                        modal_title(ui, &style, "快速跳转");
+                        modal_title(ui, &style, crate::ui::i18n::t(ctx, "快速跳转", "Directory Hotlist"));
                         modal_desc(ui, &style, &current_dir.display().to_string());
                     });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
@@ -1882,7 +2183,7 @@ pub fn render_modal(
                     .max_height(340.0)
                     .show(ui, |ui| {
                         if !favorites.is_empty() {
-                            ui.label(egui::RichText::new("个人收藏").strong().size(12.0));
+                            ui.label(egui::RichText::new(crate::ui::i18n::t(ctx, "个人收藏", "Favorites")).strong().size(12.0));
                             ui.add_space(4.0);
                             for (label, path) in favorites.iter() {
                                 let text = format!("★  {label}    {}", path.display());
@@ -1902,7 +2203,7 @@ pub fn render_modal(
                         }
 
                         if !entries.is_empty() {
-                            ui.label(egui::RichText::new("快速访问").strong().size(12.0));
+                            ui.label(egui::RichText::new(crate::ui::i18n::t(ctx, "快速访问", "Quick Access")).strong().size(12.0));
                             ui.add_space(4.0);
                             for (label, path) in entries.iter() {
                                 let text = format!("{label}    {}", path.display());
@@ -1922,7 +2223,7 @@ pub fn render_modal(
                         }
 
                         if !recent.is_empty() {
-                            ui.label(egui::RichText::new("最近访问历史").strong().size(12.0));
+                            ui.label(egui::RichText::new(crate::ui::i18n::t(ctx, "最近访问历史", "Recent History")).strong().size(12.0));
                             ui.add_space(4.0);
                             for path in recent.iter() {
                                 let text = path.to_string_lossy().into_owned();
@@ -1950,9 +2251,9 @@ pub fn render_modal(
                             modal_primary_button(
                                 &style,
                                 if already_fav {
-                                    "已收藏"
+                                    crate::ui::i18n::t(ctx, "已收藏", "Pinned")
                                 } else {
-                                    "收藏当前目录"
+                                    crate::ui::i18n::t(ctx, "收藏当前目录", "Pin Current Dir")
                                 },
                             ),
                         )
@@ -1962,7 +2263,7 @@ pub fn render_modal(
                     }
                     ui.add_space(8.0);
                     if ui
-                        .add(modal_secondary_button(&style, "关闭"))
+                        .add(modal_secondary_button(&style, crate::ui::i18n::t(ctx, "关闭", "Close")))
                         .clicked()
                     {
                         close_clicked = true;
@@ -2002,7 +2303,11 @@ pub fn render_modal(
                     );
                     ui.add_space(12.0);
                     ui.vertical(|ui| {
-                        modal_title(ui, &style, &format!("属性 — {title}"));
+                        let prop_title = match crate::ui::i18n::current_language(ctx) {
+                            crate::state::persist::Language::ZhCn => format!("属性 — {title}"),
+                            crate::state::persist::Language::EnUs => format!("Properties — {title}"),
+                        };
+                        modal_title(ui, &style, &prop_title);
                         modal_desc(ui, &style, &path.to_string_lossy());
                     });
                 });
@@ -2012,68 +2317,119 @@ pub fn render_modal(
                     None => {
                         ui.horizontal(|ui| {
                             ui.spinner();
-                            ui.label("正在后台统计大小与属性...");
+                            ui.label(crate::ui::i18n::t(
+                                ctx,
+                                "正在后台统计大小与属性...",
+                                "Calculating size and properties in background...",
+                            ));
                         });
                     }
                     Some(Err(err)) => {
                         ui.colored_label(Color32::from_rgb(220, 100, 100), err.as_str());
                     }
                     Some(Ok(props)) => {
+                        let lang = crate::ui::i18n::current_language(ctx);
                         let kind_label = if props.is_symlink {
-                            "符号链接"
+                            crate::ui::i18n::tr(lang, "符号链接", "Symbolic Link")
                         } else if props.is_dir {
-                            "文件夹"
+                            crate::ui::i18n::tr(lang, "文件夹", "Folder")
                         } else {
-                            "文件"
+                            crate::ui::i18n::tr(lang, "文件", "File")
                         };
-                        let size_text = format!(
-                            "{} ({} 字节)",
-                            format_bytes(props.total_bytes),
-                            props.total_bytes
-                        );
+                        let size_text = match lang {
+                            crate::state::persist::Language::ZhCn => format!(
+                                "{} ({} 字节)",
+                                format_bytes(props.total_bytes),
+                                props.total_bytes
+                            ),
+                            crate::state::persist::Language::EnUs => format!(
+                                "{} ({} bytes)",
+                                format_bytes(props.total_bytes),
+                                props.total_bytes
+                            ),
+                        };
                         egui::Grid::new("properties_grid")
                             .num_columns(2)
                             .spacing([16.0, 6.0])
                             .show(ui, |ui| {
-                                ui.label(egui::RichText::new("类型").color(style.description_color));
+                                ui.label(
+                                    egui::RichText::new(crate::ui::i18n::tr(lang, "类型", "Type"))
+                                        .color(style.description_color),
+                                );
                                 ui.label(kind_label);
                                 ui.end_row();
 
-                                ui.label(egui::RichText::new("大小").color(style.description_color));
+                                ui.label(
+                                    egui::RichText::new(crate::ui::i18n::tr(lang, "大小", "Size"))
+                                        .color(style.description_color),
+                                );
                                 ui.label(egui::RichText::new(size_text).strong());
                                 ui.end_row();
 
                                 if props.is_dir {
                                     ui.label(
-                                        egui::RichText::new("包含内容").color(style.description_color),
+                                        egui::RichText::new(crate::ui::i18n::tr(
+                                            lang,
+                                            "包含内容",
+                                            "Contains",
+                                        ))
+                                        .color(style.description_color),
                                     );
-                                    ui.label(format!(
-                                        "{} 个文件，{} 个子文件夹",
-                                        props.file_count, props.dir_count
-                                    ));
+                                    let contains = match lang {
+                                        crate::state::persist::Language::ZhCn => format!(
+                                            "{} 个文件，{} 个子文件夹",
+                                            props.file_count, props.dir_count
+                                        ),
+                                        crate::state::persist::Language::EnUs => format!(
+                                            "{} files, {} folders",
+                                            props.file_count, props.dir_count
+                                        ),
+                                    };
+                                    ui.label(contains);
                                     ui.end_row();
                                 }
 
-                                ui.label(egui::RichText::new("权限").color(style.description_color));
+                                ui.label(
+                                    egui::RichText::new(crate::ui::i18n::tr(
+                                        lang,
+                                        "权限",
+                                        "Permissions",
+                                    ))
+                                    .color(style.description_color),
+                                );
                                 ui.label(&props.permissions_text);
                                 ui.end_row();
 
                                 ui.label(
-                                    egui::RichText::new("修改时间").color(style.description_color),
+                                    egui::RichText::new(crate::ui::i18n::tr(
+                                        lang,
+                                        "修改时间",
+                                        "Modified",
+                                    ))
+                                    .color(style.description_color),
                                 );
                                 ui.label(format_modified(props.modified));
                                 ui.end_row();
 
                                 ui.label(
-                                    egui::RichText::new("创建时间").color(style.description_color),
+                                    egui::RichText::new(crate::ui::i18n::tr(
+                                        lang,
+                                        "创建时间",
+                                        "Created",
+                                    ))
+                                    .color(style.description_color),
                                 );
                                 ui.label(format_modified(props.created));
                                 ui.end_row();
 
                                 if let Some(target) = &props.symlink_target {
                                     ui.label(
-                                        egui::RichText::new("链接目标")
-                                            .color(style.description_color),
+                                        egui::RichText::new(crate::ui::i18n::tr(
+                                            lang,
+                                            "链接目标",
+                                            "Link Target",
+                                        ))
+                                        .color(style.description_color),
                                     );
                                     ui.label(target.to_string_lossy().as_ref());
                                     ui.end_row();
@@ -2084,12 +2440,12 @@ pub fn render_modal(
 
                 ui.add_space(16.0);
                 modal_button_row(ui, |ui| {
-                    if ui.add(modal_secondary_button(&style, "复制路径")).clicked() {
+                    if ui.add(modal_secondary_button(&style, crate::ui::i18n::t(ctx, "复制路径", "Copy Path"))).clicked() {
                         copy_path = true;
                     }
                     ui.add_space(8.0);
                     if ui
-                        .add(modal_primary_button(&style, "关闭"))
+                        .add(modal_primary_button(&style, crate::ui::i18n::t(ctx, "关闭", "Close")))
                         .clicked()
                     {
                         close_clicked = true;
@@ -2126,18 +2482,22 @@ pub fn render_modal(
                     );
                     ui.add_space(12.0);
                     ui.vertical(|ui| {
-                        modal_title(
-                            ui,
-                            &style,
-                            &format!("打包压缩 {} 项", sources.len()),
-                        );
+                        let arch_title = match crate::ui::i18n::current_language(ctx) {
+                            crate::state::persist::Language::ZhCn => {
+                                format!("打包压缩 {} 项", sources.len())
+                            }
+                            crate::state::persist::Language::EnUs => {
+                                format!("Compress {} items", sources.len())
+                            }
+                        };
+                        modal_title(ui, &style, &arch_title);
                         modal_desc(ui, &style, &format!("→ {}", target_dir.display()));
                     });
                 });
 
                 ui.add_space(12.0);
                 ui.horizontal(|ui| {
-                    ui.label("格式:");
+                    ui.label(crate::ui::i18n::t(ctx, "格式:", "Format:"));
                     for fmt in [ArchiveFormat::Zip, ArchiveFormat::TarGz] {
                         if settings_option_pill(ui, &style, *format == fmt, fmt.label()).clicked()
                             && *format != fmt
@@ -2158,7 +2518,7 @@ pub fn render_modal(
                 ui.add_space(8.0);
                 let mut out = crate::ui::centered_singleline(archive_name)
                     .desired_width(ui.available_width())
-                    .hint_text("压缩包名称")
+                    .hint_text(crate::ui::i18n::t(ctx, "压缩包名称", "Archive name"))
                     .show(ui);
                 if *just_opened {
                     out.response.request_focus();
@@ -2186,14 +2546,17 @@ pub fn render_modal(
                 ui.add_space(16.0);
                 modal_button_row(ui, |ui| {
                     if ui
-                        .add(modal_primary_button(&style, "压缩"))
+                        .add(modal_primary_button(&style, crate::ui::i18n::t(ctx, "压缩", "Create")))
                         .clicked()
                     {
                         submit = true;
                     }
                     ui.add_space(8.0);
                     if ui
-                        .add(modal_secondary_button(&style, "取消"))
+                        .add(modal_secondary_button(
+                            &style,
+                            crate::ui::i18n::t(ctx, "取消", "Cancel"),
+                        ))
                         .clicked()
                     {
                         cancel = true;
@@ -2248,7 +2611,7 @@ pub fn render_modal(
                     ui.add_space(14.0);
                     ui.vertical(|ui| {
                         ui.set_max_width(340.0);
-                        modal_title(ui, &style, "新建文件");
+                        modal_title(ui, &style, crate::ui::i18n::t(ctx, "新建文件", "New File"));
                         ui.add_space(4.0);
                         modal_desc(ui, &style, &parent_dir.display().to_string());
                     });
@@ -2256,7 +2619,7 @@ pub fn render_modal(
                 ui.add_space(10.0);
                 let mut out = crate::ui::centered_singleline(input)
                     .desired_width(ui.available_width())
-                    .hint_text("文件名")
+                    .hint_text(crate::ui::i18n::t(ctx, "文件名", "File name"))
                     .show(ui);
                 if *just_opened {
                     out.response.request_focus();
@@ -2277,11 +2640,11 @@ pub fn render_modal(
                 }
                 ui.add_space(14.0);
                 modal_button_row(ui, |ui| {
-                    if ui.add(modal_primary_button(&style, "创建")).clicked() {
+                    if ui.add(modal_primary_button(&style, crate::ui::i18n::t(ctx, "创建", "Create"))).clicked() {
                         confirm = true;
                     }
                     ui.add_space(8.0);
-                    if ui.add(modal_secondary_button(&style, "取消")).clicked() {
+                    if ui.add(modal_secondary_button(&style, crate::ui::i18n::t(ctx, "取消", "Cancel"))).clicked() {
                         cancel = true;
                     }
                 });
@@ -2318,9 +2681,23 @@ pub fn render_modal(
                         .file_name()
                         .map(|n| n.to_string_lossy().into_owned())
                         .unwrap_or_else(|| paths[0].display().to_string());
-                    format!("确定永久删除 “{name}”？")
+                    match crate::ui::i18n::current_language(ctx) {
+                        crate::state::persist::Language::ZhCn => {
+                            format!("确定永久删除 “{name}”？")
+                        }
+                        crate::state::persist::Language::EnUs => {
+                            format!("Permanently delete “{name}”?")
+                        }
+                    }
                 } else {
-                    format!("确定永久删除这 {} 个项目？", paths.len())
+                    match crate::ui::i18n::current_language(ctx) {
+                        crate::state::persist::Language::ZhCn => {
+                            format!("确定永久删除这 {} 个项目？", paths.len())
+                        }
+                        crate::state::persist::Language::EnUs => {
+                            format!("Permanently delete {} items?", paths.len())
+                        }
+                    }
                 };
                 ui.horizontal(|ui| {
                     modal_icon_badge(
@@ -2334,19 +2711,19 @@ pub fn render_modal(
                         ui.set_max_width(360.0);
                         modal_title(ui, &style, &heading);
                         ui.add_space(6.0);
-                        modal_desc(ui, &style, "直接删除，无法从回收站恢复。");
+                        modal_desc(ui, &style, crate::ui::i18n::t(ctx, "直接删除，无法从回收站恢复。", "Delete permanently. This cannot be undone."));
                     });
                 });
                 ui.add_space(16.0);
                 modal_button_row(ui, |ui| {
                     if ui
-                        .add(modal_destructive_button(&style, "永久删除"))
+                        .add(modal_destructive_button(&style, crate::ui::i18n::t(ctx, "永久删除", "Delete Permanently")))
                         .clicked()
                     {
                         confirm = true;
                     }
                     ui.add_space(8.0);
-                    if ui.add(modal_secondary_button(&style, "取消")).clicked() {
+                    if ui.add(modal_secondary_button(&style, crate::ui::i18n::t(ctx, "取消", "Cancel"))).clicked() {
                         cancel = true;
                     }
                 });
@@ -2672,7 +3049,8 @@ fn modal_close_x_button(ui: &mut egui::Ui, style: &ModalStyle) -> egui::Response
             fg,
         );
     }
-    resp.on_hover_text("关闭 (Esc)")
+    let close_tip = crate::ui::i18n::t(&resp.ctx, "关闭 (Esc)", "Close (Esc)");
+    resp.on_hover_text(close_tip)
 }
 
 fn surrender_current_focus(ctx: &egui::Context) {

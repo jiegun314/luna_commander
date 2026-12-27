@@ -146,18 +146,18 @@ pub fn palette_with_accent(mode: ThemeMode, accent: AccentColor) -> ThemePalette
             inactive_selection_fill: Color32::from_rgb(56, 56, 60),
         },
         ThemeMode::Light => ThemePalette {
-            window_bg: Color32::from_rgb(243, 244, 246),
+            window_bg: Color32::from_rgb(245, 245, 247),
             pane_bg: Color32::from_rgb(255, 255, 255),
-            inactive_pane_bg: Color32::from_rgb(246, 247, 249),
-            zebra_bg: Color32::from_rgb(246, 247, 249),
+            inactive_pane_bg: Color32::from_rgb(250, 250, 252),
+            zebra_bg: Color32::from_rgb(250, 250, 252),
             active_border: accent_border,
-            inactive_border: Color32::from_black_alpha(20),
-            text_primary: Color32::from_rgb(28, 28, 30),
-            text_secondary: Color32::from_rgb(108, 108, 114),
+            inactive_border: Color32::from_black_alpha(18),
+            text_primary: Color32::from_rgb(29, 29, 31),
+            text_secondary: Color32::from_rgb(110, 110, 115),
             dir_color: Color32::from_rgb(0, 102, 224),
             archive_color: Color32::from_rgb(126, 34, 206),
             file_color: Color32::from_rgb(34, 34, 38),
-            error_color: Color32::from_rgb(215, 42, 42),
+            error_color: Color32::from_rgb(229, 72, 77),
             cursor_bg: match accent {
                 AccentColor::SystemBlue => Color32::from_rgb(218, 234, 255),
                 AccentColor::LunaPurple => Color32::from_rgb(233, 226, 255),
@@ -166,21 +166,21 @@ pub fn palette_with_accent(mode: ThemeMode, accent: AccentColor) -> ThemePalette
             selected_text: Color32::from_rgb(146, 64, 14),
             cursor_and_selected_bg: Color32::from_rgb(232, 220, 168),
             ghost_btn_inactive_bg: Color32::TRANSPARENT,
-            ghost_btn_hover_bg: Color32::from_black_alpha(12),
-            ghost_btn_active_bg: Color32::from_black_alpha(20),
-            ghost_btn_hover_stroke: Color32::from_black_alpha(16),
+            ghost_btn_hover_bg: Color32::from_black_alpha(10),
+            ghost_btn_active_bg: Color32::from_black_alpha(18),
+            ghost_btn_hover_stroke: Color32::from_black_alpha(12),
             ghost_btn_toggled_bg: accent_selection_fill,
             ghost_btn_toggled_stroke: accent_toggled_stroke,
-            ghost_btn_disabled_fg: Color32::from_rgba_unmultiplied(28, 28, 30, 96),
-            toolbar_divider: Color32::from_black_alpha(16),
+            ghost_btn_disabled_fg: Color32::from_rgb(152, 152, 159),
+            toolbar_divider: Color32::from_black_alpha(14),
             folder_accent: Color32::from_rgb(217, 119, 6),
-            danger_hover: Color32::from_rgb(220, 38, 38),
+            danger_hover: Color32::from_rgb(229, 72, 77),
             accent_primary,
             accent_on_primary: Color32::WHITE,
             accent_selection_fill,
             accent_border,
             accent_cursor_stroke,
-            inactive_selection_fill: Color32::from_rgb(224, 225, 229),
+            inactive_selection_fill: Color32::from_rgb(232, 232, 237),
         },
     }
 }
@@ -375,8 +375,20 @@ mod tests {
             assert_ne!(p.ghost_btn_hover_bg, Color32::TRANSPARENT);
             assert!(p.ghost_btn_active_bg.a() > p.ghost_btn_hover_bg.a());
             assert_ne!(p.ghost_btn_toggled_bg, Color32::TRANSPARENT);
-            assert!(p.ghost_btn_disabled_fg.a() < p.text_primary.a());
-            assert!(p.ghost_btn_disabled_fg.a() >= 80 && p.ghost_btn_disabled_fg.a() <= 115);
+            assert_ne!(p.ghost_btn_disabled_fg, p.text_primary);
+            match mode {
+                ThemeMode::Dark => {
+                    assert!(p.ghost_btn_disabled_fg.a() < p.text_primary.a());
+                    assert!(
+                        p.ghost_btn_disabled_fg.a() >= 80 && p.ghost_btn_disabled_fg.a() <= 115
+                    );
+                }
+                ThemeMode::Light => {
+                    // Solid muted neutral gray (#98989F) on light surface avoids muddy alpha wash.
+                    assert_eq!(p.ghost_btn_disabled_fg.a(), 255);
+                    assert!(p.ghost_btn_disabled_fg.r() > p.text_primary.r());
+                }
+            }
             assert_ne!(p.toolbar_divider, Color32::TRANSPARENT);
         }
     }

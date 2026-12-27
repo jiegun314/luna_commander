@@ -302,6 +302,7 @@ impl IoWorker {
                         IoCommand::LoadThumbnail {
                             path,
                             max_dimension,
+                            custom_ffmpeg_dir,
                         } => {
                             let tx = worker_event_tx.clone();
                             let ctx = worker_ctx.clone();
@@ -343,6 +344,12 @@ impl IoWorker {
                                         }
                                         _ => None,
                                     }
+                                } else if crate::io::preview::is_video_file(&path) {
+                                    crate::io::preview::load_video_thumbnail(
+                                        &path,
+                                        max_dimension.clamp(64, 256),
+                                        &custom_ffmpeg_dir,
+                                    )
                                 } else {
                                     None
                                 };

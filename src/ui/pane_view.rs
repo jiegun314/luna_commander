@@ -196,10 +196,22 @@ pub fn render_pane(
                                 };
                                 let tooltip = match lock_mode {
                                     TabLockMode::Unlocked => full_path.clone(),
-                                    TabLockMode::Locked => format!("{full_path}\n[已锁定标签]"),
-                                    TabLockMode::LockedAllowChange => {
-                                        format!("{full_path}\n[已锁定（允许目录变更）]")
-                                    }
+                                    TabLockMode::Locked => format!(
+                                        "{full_path}\n{}",
+                                        crate::ui::i18n::t(
+                                            ui.ctx(),
+                                            "[已锁定标签]",
+                                            "[Locked tab]",
+                                        )
+                                    ),
+                                    TabLockMode::LockedAllowChange => format!(
+                                        "{full_path}\n{}",
+                                        crate::ui::i18n::t(
+                                            ui.ctx(),
+                                            "[已锁定（允许目录变更）]",
+                                            "[Locked (directory changes allowed)]",
+                                        )
+                                    ),
                                 };
                                 let (fill, corners, text_color) = if selected {
                                     (pane_fill, active_tab_corners, pal.text_primary)
@@ -260,7 +272,7 @@ pub fn render_pane(
                                                 let locked_checked =
                                                     *lock_mode == TabLockMode::Locked;
                                                 if ui
-                                                    .checkbox(&mut locked_checked.clone(), "锁定标签")
+                                                    .checkbox(&mut locked_checked.clone(), crate::ui::i18n::t(ui.ctx(), "锁定标签", "Lock Tab"))
                                                     .clicked()
                                                 {
                                                     let next = if locked_checked {
@@ -278,7 +290,7 @@ pub fn render_pane(
                                                 if ui
                                                     .checkbox(
                                                         &mut allow_change_checked.clone(),
-                                                        "锁定标签（允许目录变更）",
+                                                        crate::ui::i18n::t(ui.ctx(), "锁定标签（允许目录变更）", "Lock Tab (Allow Dir Change)"),
                                                     )
                                                     .clicked()
                                                 {
@@ -293,7 +305,7 @@ pub fn render_pane(
                                                     ui.close();
                                                 }
                                                 if *can_return_locked
-                                                    && ui.button("回到锁定目录").clicked()
+                                                    && ui.button(crate::ui::i18n::t(ui.ctx(), "回到锁定目录", "Return to Locked Dir")).clicked()
                                                 {
                                                     actions.push(PaneViewAction::ReturnToLockedDir(
                                                         side, idx,
@@ -301,7 +313,7 @@ pub fn render_pane(
                                                     ui.close();
                                                 }
                                                 ui.separator();
-                                                if ui.button("新建标签页 (Cmd/Ctrl+T)").clicked() {
+                                                if ui.button(crate::ui::i18n::t(ui.ctx(), "新建标签页 (Cmd/Ctrl+T)", "New Tab (Cmd/Ctrl+T)")).clicked() {
                                                     actions.push(PaneViewAction::FocusPane(side));
                                                     actions.push(PaneViewAction::NewTab(side));
                                                     ui.close();
@@ -309,7 +321,7 @@ pub fn render_pane(
                                                 if ui
                                                     .add_enabled(
                                                         !is_locked,
-                                                        egui::Button::new("关闭标签页"),
+                                                        egui::Button::new(crate::ui::i18n::t(ui.ctx(), "关闭标签页", "Close Tab")),
                                                     )
                                                     .clicked()
                                                 {
@@ -402,7 +414,11 @@ pub fn render_pane(
                     false,
                     tab.can_go_back(),
                 )
-                .on_hover_text("后退 (Alt+Left)")
+                .on_hover_text(crate::ui::i18n::t(
+                    ui.ctx(),
+                    "后退 (Alt+Left)",
+                    "Back (Alt+Left)",
+                ))
                 .clicked()
                 {
                     actions.push(PaneViewAction::FocusPane(side));
@@ -416,7 +432,11 @@ pub fn render_pane(
                     false,
                     tab.can_go_forward(),
                 )
-                .on_hover_text("前进 (Alt+Right)")
+                .on_hover_text(crate::ui::i18n::t(
+                    ui.ctx(),
+                    "前进 (Alt+Right)",
+                    "Forward (Alt+Right)",
+                ))
                 .clicked()
                 {
                     actions.push(PaneViewAction::FocusPane(side));
@@ -430,7 +450,11 @@ pub fn render_pane(
                     false,
                     true,
                 )
-                .on_hover_text("Parent directory (Backspace)")
+                .on_hover_text(crate::ui::i18n::t(
+                    ui.ctx(),
+                    "上级目录 (Backspace)",
+                    "Parent directory (Backspace)",
+                ))
                 .clicked()
                 {
                     actions.push(PaneViewAction::FocusPane(side));
@@ -444,7 +468,11 @@ pub fn render_pane(
                     false,
                     true,
                 )
-                .on_hover_text("Refresh (Cmd/Ctrl+R)")
+                .on_hover_text(crate::ui::i18n::t(
+                    ui.ctx(),
+                    "刷新 (Cmd/Ctrl+R)",
+                    "Refresh (Cmd/Ctrl+R)",
+                ))
                 .clicked()
                 {
                     actions.push(PaneViewAction::FocusPane(side));
@@ -463,7 +491,11 @@ pub fn render_pane(
                     tab.show_hidden,
                     true,
                 )
-                .on_hover_text("Toggle hidden files (dotfiles)")
+                .on_hover_text(crate::ui::i18n::t(
+                    ui.ctx(),
+                    "显示/隐藏隐藏文件",
+                    "Toggle hidden files (dotfiles)",
+                ))
                 .clicked()
                 {
                     actions.push(PaneViewAction::FocusPane(side));
@@ -477,6 +509,13 @@ pub fn render_pane(
                     ViewMode::LargeIcons => Icon::LayoutGrid,
                     ViewMode::Cards => Icon::IdCard,
                 };
+                let ui_lang = crate::ui::i18n::current_language(ui.ctx());
+                let view_mode_label = |m: ViewMode| match m {
+                    ViewMode::Details => crate::ui::i18n::tr(ui_lang, "详细信息", "Details"),
+                    ViewMode::List => crate::ui::i18n::tr(ui_lang, "列表", "List"),
+                    ViewMode::LargeIcons => crate::ui::i18n::tr(ui_lang, "大图标", "Large Icons"),
+                    ViewMode::Cards => crate::ui::i18n::tr(ui_lang, "卡片", "Cards"),
+                };
                 let view_btn = ghost_icon_button(
                     ui,
                     cfg.theme_mode,
@@ -485,9 +524,13 @@ pub fn render_pane(
                     tab.view_mode != ViewMode::Details,
                     true,
                 )
-                .on_hover_text(format!("查看模式: {}（点击切换）", tab.view_mode.label()));
+                .on_hover_text(format!(
+                    "{}: {}",
+                    crate::ui::i18n::tr(ui_lang, "查看模式", "View Mode"),
+                    view_mode_label(tab.view_mode)
+                ));
                 egui::Popup::menu(&view_btn).show(|ui| {
-                    ui.set_min_width(118.0);
+                    ui.set_min_width(126.0);
                     for mode in ViewMode::ALL {
                         let mode_icon = match mode {
                             ViewMode::Details => Icon::Table,
@@ -497,9 +540,9 @@ pub fn render_pane(
                         };
                         let selected = tab.view_mode == mode;
                         let label = if selected {
-                            format!("{}  ✓", mode.label())
+                            format!("{}  ✓", view_mode_label(mode))
                         } else {
-                            mode.label().to_string()
+                            view_mode_label(mode).to_string()
                         };
                         if ui
                             .selectable_label(selected, icon_label_job(mode_icon, 14.0, &label, 12.5))
@@ -515,7 +558,11 @@ pub fn render_pane(
                 if tab.path_editing {
                     let mut output = crate::ui::centered_singleline(&mut tab.path_input)
                         .desired_width(ui.available_width())
-                        .hint_text("Enter path (supports ~)...")
+                        .hint_text(crate::ui::i18n::t(
+                            ui.ctx(),
+                            "输入路径（支持 ~）...",
+                            "Enter path (supports ~)...",
+                        ))
                         .show(ui);
 
                     if tab.focus_path_requested {
@@ -557,7 +604,11 @@ pub fn render_pane(
                         false,
                         true,
                     )
-                    .on_hover_text("Edit path (Cmd/Ctrl+L)")
+                    .on_hover_text(crate::ui::i18n::t(
+                        ui.ctx(),
+                        "编辑路径 (Cmd/Ctrl+L)",
+                        "Edit path (Cmd/Ctrl+L)",
+                    ))
                     .clicked()
                     {
                         actions.push(PaneViewAction::FocusPane(side));
@@ -1215,7 +1266,7 @@ pub fn render_pane(
                                                 tab,
                                                 opp_in_archive,
                                                 AppAction::GoParent,
-                                                "返回上级目录 (Backspace)",
+                                                crate::ui::i18n::t(ui.ctx(), "返回上级目录 (Backspace)", "Parent Directory (Backspace)"),
                                                 side,
                                                 &mut actions,
                                             );
@@ -1224,7 +1275,7 @@ pub fn render_pane(
                                                 tab,
                                                 opp_in_archive,
                                                 AppAction::Refresh,
-                                                "刷新当前目录 (Cmd/Ctrl+R)",
+                                                crate::ui::i18n::t(ui.ctx(), "刷新当前目录 (Cmd/Ctrl+R)", "Refresh (Cmd/Ctrl+R)"),
                                                 side,
                                                 &mut actions,
                                             );
@@ -1235,7 +1286,7 @@ pub fn render_pane(
                                             .button(icon_label_job(
                                                 open_icon,
                                                 16.0,
-                                                "打开 (Enter)",
+                                                crate::ui::i18n::t(ui.ctx(), "打开 (Enter)", "Open (Enter)"),
                                                 13.5,
                                             ))
                                             .clicked()
@@ -1249,7 +1300,7 @@ pub fn render_pane(
                                             tab,
                                             opp_in_archive,
                                             AppAction::OpenExternal,
-                                            "查看 (系统默认程序) (F4)",
+                                            crate::ui::i18n::t(ui.ctx(), "查看 (系统默认程序) (F4)", "Open with Default App (F4)"),
                                             side,
                                             &mut actions,
                                         );
@@ -1258,7 +1309,7 @@ pub fn render_pane(
                                             tab,
                                             opp_in_archive,
                                             AppAction::QuickView,
-                                            "预览窗口 (F3 / Ctrl+Q)",
+                                            crate::ui::i18n::t(ui.ctx(), "预览窗口 (F3 / Ctrl+Q)", "Preview (F3 / Ctrl+Q)"),
                                             side,
                                             &mut actions,
                                         );
@@ -1269,9 +1320,9 @@ pub fn render_pane(
                                             opp_in_archive,
                                             AppAction::CopyOrExtract,
                                             if in_archive {
-                                                "提取到另一栏 (F5)"
+                                                crate::ui::i18n::t(ui.ctx(), "提取到另一栏 (F5)", "Extract to Opposite Pane (F5)")
                                             } else {
-                                                "复制到另一栏 (F5)"
+                                                crate::ui::i18n::t(ui.ctx(), "复制到另一栏 (F5)", "Copy to Opposite Pane (F5)")
                                             },
                                             side,
                                             &mut actions,
@@ -1281,7 +1332,7 @@ pub fn render_pane(
                                             tab,
                                             opp_in_archive,
                                             AppAction::Move,
-                                            "移动到另一栏 (F6)",
+                                            crate::ui::i18n::t(ui.ctx(), "移动到另一栏 (F6)", "Move to Opposite Pane (F6)"),
                                             side,
                                             &mut actions,
                                         );
@@ -1290,7 +1341,7 @@ pub fn render_pane(
                                             tab,
                                             opp_in_archive,
                                             AppAction::Rename,
-                                            "重命名 (F2)",
+                                            crate::ui::i18n::t(ui.ctx(), "重命名 (F2)", "Rename (F2)"),
                                             side,
                                             &mut actions,
                                         );
@@ -1299,7 +1350,7 @@ pub fn render_pane(
                                             tab,
                                             opp_in_archive,
                                             AppAction::MultiRename,
-                                            "正则批量重命名 (Cmd/Ctrl+M)",
+                                            crate::ui::i18n::t(ui.ctx(), "正则批量重命名 (Cmd/Ctrl+M)", "Multi-Rename (Cmd/Ctrl+M)"),
                                             side,
                                             &mut actions,
                                         );
@@ -1308,7 +1359,7 @@ pub fn render_pane(
                                             tab,
                                             opp_in_archive,
                                             AppAction::TrashDelete,
-                                            "移入系统回收站 (F8 / Delete)",
+                                            crate::ui::i18n::t(ui.ctx(), "移入系统回收站 (F8 / Delete)", "Move to Trash (F8 / Delete)"),
                                             side,
                                             &mut actions,
                                         );
@@ -1317,7 +1368,7 @@ pub fn render_pane(
                                             tab,
                                             opp_in_archive,
                                             AppAction::PermanentDelete,
-                                            "永久删除 (Shift+Delete)...",
+                                            crate::ui::i18n::t(ui.ctx(), "永久删除 (Shift+Delete)...", "Delete Permanently (Shift+Delete)..."),
                                             side,
                                             &mut actions,
                                         );
@@ -1327,7 +1378,7 @@ pub fn render_pane(
                                             tab,
                                             opp_in_archive,
                                             AppAction::CreateFile,
-                                            "新建空白文件 (Shift+F4)...",
+                                            crate::ui::i18n::t(ui.ctx(), "新建空白文件 (Shift+F4)...", "New Empty File (Shift+F4)..."),
                                             side,
                                             &mut actions,
                                         );
@@ -1336,7 +1387,7 @@ pub fn render_pane(
                                             tab,
                                             opp_in_archive,
                                             AppAction::ClipboardCopyFiles,
-                                            "复制文件 (Cmd/Ctrl+C)",
+                                            crate::ui::i18n::t(ui.ctx(), "复制文件 (Cmd/Ctrl+C)", "Copy File (Cmd/Ctrl+C)"),
                                             side,
                                             &mut actions,
                                         );
@@ -1345,7 +1396,7 @@ pub fn render_pane(
                                             tab,
                                             opp_in_archive,
                                             AppAction::ClipboardCutFiles,
-                                            "剪切文件 (Cmd/Ctrl+X)",
+                                            crate::ui::i18n::t(ui.ctx(), "剪切文件 (Cmd/Ctrl+X)", "Cut File (Cmd/Ctrl+X)"),
                                             side,
                                             &mut actions,
                                         );
@@ -1354,7 +1405,7 @@ pub fn render_pane(
                                             tab,
                                             opp_in_archive,
                                             AppAction::ClipboardPasteFiles,
-                                            "粘贴文件到此处 (Cmd/Ctrl+V)",
+                                            crate::ui::i18n::t(ui.ctx(), "粘贴文件到此处 (Cmd/Ctrl+V)", "Paste Here (Cmd/Ctrl+V)"),
                                             side,
                                             &mut actions,
                                         );
@@ -1364,7 +1415,7 @@ pub fn render_pane(
                                             tab,
                                             opp_in_archive,
                                             AppAction::CopySelectedPathsToClipboard,
-                                            "复制路径",
+                                            crate::ui::i18n::t(ui.ctx(), "复制路径", "Copy Path"),
                                             side,
                                             &mut actions,
                                         );
@@ -1373,7 +1424,7 @@ pub fn render_pane(
                                             tab,
                                             opp_in_archive,
                                             AppAction::CreateArchive,
-                                            "打包压缩 (Alt+F5)...",
+                                            crate::ui::i18n::t(ui.ctx(), "打包压缩 (Alt+F5)...", "Create Archive (Alt+F5)..."),
                                             side,
                                             &mut actions,
                                         );
@@ -1382,7 +1433,7 @@ pub fn render_pane(
                                             tab,
                                             opp_in_archive,
                                             AppAction::CalculateDirSizes,
-                                            "计算文件夹大小",
+                                            crate::ui::i18n::t(ui.ctx(), "计算文件夹大小", "Calculate Folder Sizes"),
                                             side,
                                             &mut actions,
                                         );
@@ -1391,7 +1442,7 @@ pub fn render_pane(
                                             tab,
                                             opp_in_archive,
                                             AppAction::OpenTerminal,
-                                            "在终端中打开 (F9)",
+                                            crate::ui::i18n::t(ui.ctx(), "在终端中打开 (F9)", "Open in Terminal (F9)"),
                                             side,
                                             &mut actions,
                                         );
@@ -1400,7 +1451,7 @@ pub fn render_pane(
                                             tab,
                                             opp_in_archive,
                                             AppAction::OpenProperties,
-                                            "属性 (Alt+Enter)",
+                                            crate::ui::i18n::t(ui.ctx(), "属性 (Alt+Enter)", "Properties (Alt+Enter)"),
                                             side,
                                             &mut actions,
                                         );
@@ -1500,7 +1551,11 @@ pub fn render_pane(
                     }
                 };
                 if let Some(space) = tab.disk_space {
-                    let right_text = format!("磁盘可用: {}", format_bytes(space.available_bytes));
+                    let right_text = format!(
+                        "{}: {}",
+                        crate::ui::i18n::t(ui.ctx(), "磁盘可用", "Free"),
+                        format_bytes(space.available_bytes)
+                    );
                     ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                         ui.label(
                             RichText::new(right_text)
@@ -1604,7 +1659,7 @@ pub fn render_pane(
             egui::StrokeKind::Inside,
         );
         let hint_galley = painter.layout_no_wrap(
-            "释放以复制或移动到当前目录".to_string(),
+            crate::ui::i18n::t(ui.ctx(), "释放以复制或移动到当前目录", "Drop to copy or move here").to_string(),
             egui::FontId::proportional(12.0),
             pal.accent_on_primary,
         );
@@ -1750,9 +1805,9 @@ fn render_alt_view_mode(
     let (cols, item_row_h, gap_x, gap_y): (usize, f32, f32, f32) = match view_mode {
         ViewMode::List => (1, clamp_row_height((font_size + 10.0).max(24.0)), 0.0, 2.0),
         ViewMode::LargeIcons => {
-            let tile_w = 96.0;
+            let tile_w = 112.0;
             let cols = ((avail_w + 8.0) / (tile_w + 8.0)).floor().max(1.0) as usize;
-            (cols, 88.0, 8.0, 8.0)
+            (cols, 114.0, 8.0, 8.0)
         }
         ViewMode::Cards => {
             let card_w = 196.0;
@@ -1874,28 +1929,48 @@ fn render_alt_view_mode(
                                 );
                             }
                             ViewMode::LargeIcons => {
+                                let content_w = (item_rect.width() - 10.0).max(48.0);
+                                let thumb_h = 68.0;
                                 let thumb_box = egui::Rect::from_center_size(
-                                    egui::pos2(item_rect.center().x, item_rect.top() + 28.0),
-                                    egui::vec2(52.0, 48.0),
+                                    egui::pos2(
+                                        item_rect.center().x,
+                                        item_rect.top() + 6.0 + thumb_h * 0.5,
+                                    ),
+                                    egui::vec2(content_w, thumb_h),
                                 );
+                                let is_video = !entry.is_dir
+                                    && crate::io::preview::is_video_file(&entry.path);
                                 let supports_thumb = !entry.is_dir
                                     && (crate::io::preview::is_supported_image_extension(&entry.path)
                                         || crate::io::preview::is_supported_pdf_extension(
                                             &entry.path,
-                                        ));
+                                        )
+                                        || is_video);
                                 let cached_thumb = thumbnails.and_then(|map| map.get(&entry.path));
                                 if let Some((tex, px_size)) = cached_thumb {
-                                    let aspect =
-                                        (px_size.x / px_size.y.max(1.0)).clamp(0.2, 5.0);
-                                    let (draw_w, draw_h) = if aspect >= (thumb_box.width() / thumb_box.height()) {
-                                        (thumb_box.width(), (thumb_box.width() / aspect).max(8.0))
+                                    // Uniform full-width cover crop (`object-fit: cover`) so portrait,
+                                    // 4:3, and 16:9 thumbnails all align cleanly to the max filename width.
+                                    let img_aspect =
+                                        (px_size.x / px_size.y.max(1.0)).clamp(0.1, 10.0);
+                                    let box_aspect =
+                                        (thumb_box.width() / thumb_box.height().max(1.0)).max(0.1);
+                                    let uv = if img_aspect >= box_aspect {
+                                        let visible_u = (box_aspect / img_aspect).clamp(0.05, 1.0);
+                                        let u0 = (1.0 - visible_u) * 0.5;
+                                        egui::Rect::from_min_max(
+                                            egui::pos2(u0, 0.0),
+                                            egui::pos2(u0 + visible_u, 1.0),
+                                        )
                                     } else {
-                                        ((thumb_box.height() * aspect).max(8.0), thumb_box.height())
+                                        let visible_v = (img_aspect / box_aspect).clamp(0.05, 1.0);
+                                        // Slightly bias vertical crop upward to keep faces/subjects framed.
+                                        let v0 = (1.0 - visible_v) * 0.35;
+                                        egui::Rect::from_min_max(
+                                            egui::pos2(0.0, v0),
+                                            egui::pos2(1.0, v0 + visible_v),
+                                        )
                                     };
-                                    let draw_rect = egui::Rect::from_center_size(
-                                        thumb_box.center(),
-                                        egui::vec2(draw_w, draw_h),
-                                    );
+                                    let draw_rect = thumb_box;
                                     painter.rect_stroke(
                                         draw_rect.expand(0.5),
                                         egui::CornerRadius::same(4),
@@ -1905,12 +1980,27 @@ fn render_alt_view_mode(
                                     painter.image(
                                         tex.id(),
                                         draw_rect,
-                                        egui::Rect::from_min_max(
-                                            egui::pos2(0.0, 0.0),
-                                            egui::pos2(1.0, 1.0),
-                                        ),
+                                        uv,
                                         egui::Color32::WHITE,
                                     );
+                                    if is_video {
+                                        let badge_center = egui::pos2(
+                                            draw_rect.right() - 8.5,
+                                            draw_rect.bottom() - 8.5,
+                                        );
+                                        painter.circle_filled(
+                                            badge_center,
+                                            6.5,
+                                            egui::Color32::from_black_alpha(175),
+                                        );
+                                        painter.text(
+                                            badge_center + egui::vec2(0.6, 0.0),
+                                            egui::Align2::CENTER_CENTER,
+                                            Icon::Play.unicode(),
+                                            egui::FontId::new(8.0, crate::ui::icons::lucide_family()),
+                                            egui::Color32::WHITE,
+                                        );
+                                    }
                                 } else {
                                     if supports_thumb {
                                         actions.push(PaneViewAction::RequestThumbnail(
@@ -1919,7 +2009,7 @@ fn render_alt_view_mode(
                                     }
                                     let icon_galley = painter.layout_no_wrap(
                                         icon.unicode().to_string(),
-                                        egui::FontId::new(32.0, crate::ui::icons::lucide_family()),
+                                        egui::FontId::new(40.0, crate::ui::icons::lucide_family()),
                                         fg,
                                     );
                                     let icon_pos = egui::pos2(
@@ -1940,7 +2030,7 @@ fn render_alt_view_mode(
                                     },
                                 );
                                 name_job.wrap = egui::text::TextWrapping {
-                                    max_width: (item_rect.width() - 10.0).max(20.0),
+                                    max_width: content_w,
                                     max_rows: 2,
                                     break_anywhere: true,
                                     overflow_character: Some('…'),
@@ -1948,7 +2038,7 @@ fn render_alt_view_mode(
                                 name_job.halign = Align::Center;
                                 let name_galley = painter.layout_job(name_job);
                                 painter.galley(
-                                    egui::pos2(item_rect.center().x, item_rect.top() + 55.0),
+                                    egui::pos2(item_rect.center().x, item_rect.top() + 79.0),
                                     name_galley,
                                     fg,
                                 );
@@ -2052,7 +2142,7 @@ fn render_alt_view_mode(
                                 tab,
                                 opp_in_archive,
                                 AppAction::OpenExternal,
-                                "打开",
+                                crate::ui::i18n::t(ui.ctx(), "打开", "Open"),
                                 side,
                                 actions,
                             );
@@ -2061,7 +2151,7 @@ fn render_alt_view_mode(
                                 tab,
                                 opp_in_archive,
                                 AppAction::CopyOrExtract,
-                                "复制到对侧面板 (F5)",
+                                crate::ui::i18n::t(ui.ctx(), "复制到对侧面板 (F5)", "Copy to Opposite Pane (F5)"),
                                 side,
                                 actions,
                             );
@@ -2070,7 +2160,7 @@ fn render_alt_view_mode(
                                 tab,
                                 opp_in_archive,
                                 AppAction::TrashDelete,
-                                "移入回收站 (F8)",
+                                crate::ui::i18n::t(ui.ctx(), "移入回收站 (F8)", "Move to Trash (F8)"),
                                 side,
                                 actions,
                             );
@@ -2079,7 +2169,7 @@ fn render_alt_view_mode(
                                 tab,
                                 opp_in_archive,
                                 AppAction::OpenProperties,
-                                "属性 (Alt+Enter)",
+                                crate::ui::i18n::t(ui.ctx(), "属性 (Alt+Enter)", "Properties (Alt+Enter)"),
                                 side,
                                 actions,
                             );
@@ -2210,15 +2300,29 @@ pub(crate) fn format_bytes(bytes: u64) -> String {
 }
 
 /// Formats the three-line tooltip summary for a `DiskSpaceInfo` snapshot.
+#[allow(dead_code)]
 pub(crate) fn format_disk_space_rows(space: DiskSpaceInfo) -> [(&'static str, String); 3] {
+    format_disk_space_rows_localized(space, crate::state::persist::Language::ZhCn)
+}
+
+pub(crate) fn format_disk_space_rows_localized(
+    space: DiskSpaceInfo,
+    lang: crate::state::persist::Language,
+) -> [(&'static str, String); 3] {
     let pct = space.usage_ratio() * 100.0;
     [
-        ("总容量", format_bytes(space.total_bytes)),
         (
-            "已用容量",
+            crate::ui::i18n::tr(lang, "总容量", "Total"),
+            format_bytes(space.total_bytes),
+        ),
+        (
+            crate::ui::i18n::tr(lang, "已用容量", "Used"),
             format!("{} ({pct:.1}%)", format_bytes(space.used_bytes)),
         ),
-        ("剩余容量", format_bytes(space.available_bytes)),
+        (
+            crate::ui::i18n::tr(lang, "剩余容量", "Free"),
+            format_bytes(space.available_bytes),
+        ),
     ]
 }
 
@@ -2241,14 +2345,43 @@ fn render_disk_usage_bar(
         return;
     }
 
-    let width = ui.available_width().max(24.0);
-    let (hit_rect, resp) = ui.allocate_exact_size(egui::vec2(width, 10.0), Sense::hover());
+    let width = ui.available_width().max(36.0);
+    let (hit_rect, resp) = ui.allocate_exact_size(egui::vec2(width, 14.0), Sense::hover());
     let hovered = resp.hovered() && disk_space.is_some();
 
     if ui.is_rect_visible(hit_rect) {
+        let icon_color = if hovered {
+            style.pal.text_primary
+        } else if disk_space.is_some_and(|s| s.usage_ratio() >= 0.90) {
+            style.pal.error_color
+        } else {
+            style.pal.text_secondary
+        };
+        let icon_galley = ui.painter().layout_no_wrap(
+            Icon::HardDrive.unicode().to_string(),
+            egui::FontId::new(11.5, crate::ui::icons::lucide_family()),
+            icon_color,
+        );
+        let icon_cy = if icon_galley.mesh_bounds.is_positive() {
+            icon_galley.mesh_bounds.center().y
+        } else {
+            icon_galley.size().y * 0.5
+        };
+        let icon_w = icon_galley.size().x;
+        ui.painter().galley(
+            egui::pos2(hit_rect.left(), hit_rect.center().y - icon_cy),
+            icon_galley,
+            icon_color,
+        );
+
+        let gap = 5.0;
+        let track_left = hit_rect.left() + icon_w + gap;
+        let track_w = (hit_rect.right() - track_left).max(0.0);
         let bar_h = if hovered { 4.5 } else { 3.5 };
-        let track_rect =
-            egui::Rect::from_center_size(hit_rect.center(), egui::vec2(hit_rect.width(), bar_h));
+        let track_rect = egui::Rect::from_min_size(
+            egui::pos2(track_left, hit_rect.center().y - bar_h * 0.5),
+            egui::vec2(track_w, bar_h),
+        );
         let radius = egui::CornerRadius::same(2);
         let track_fill = match style.theme_mode {
             ThemeMode::Dark => egui::Color32::from_white_alpha(if hovered { 32 } else { 18 }),
@@ -2289,7 +2422,8 @@ fn render_disk_usage_bar(
         )
         .gap(10.0)
         .show(|ui| {
-            let rows = format_disk_space_rows(space);
+            let lang = crate::ui::i18n::current_language(ui.ctx());
+            let rows = format_disk_space_rows_localized(space, lang);
             egui::Grid::new(("disk_usage_tooltip", id_salt.0, id_salt.1))
                 .num_columns(2)
                 .spacing([12.0, 4.0])
@@ -2482,9 +2616,9 @@ pub fn render_drag_overlay(
 
     if drag.hovered_favorites || drag.hovered_quick_apps {
         let label = if drag.hovered_quick_apps {
-            "添加到应用直达"
+            crate::ui::i18n::t(ctx, "添加到应用直达", "Add to Quick Launch")
         } else {
-            "添加到个人收藏"
+            crate::ui::i18n::t(ctx, "添加到个人收藏", "Add to Favorites")
         };
         let hint_galley = painter.layout_no_wrap(
             label.to_string(),
@@ -2503,8 +2637,11 @@ pub fn render_drag_overlay(
         );
     } else if let Some(target) = &drag.hovered_target {
         let hint = match &target.folder_name {
-            Some(name) => format!("拖放到: {name}"),
-            None => "拖放到此目录".to_string(),
+            Some(name) => match crate::ui::i18n::current_language(ctx) {
+                crate::state::persist::Language::ZhCn => format!("拖放到: {name}"),
+                crate::state::persist::Language::EnUs => format!("Drop into: {name}"),
+            },
+            None => crate::ui::i18n::t(ctx, "拖放到此目录", "Drop into this folder").to_string(),
         };
         let hint_galley = painter.layout_no_wrap(
             hint,
@@ -2595,13 +2732,15 @@ mod tests {
             },
         );
         idle_out.textures_delta.clear();
-        let idle_has_text = idle_out
-            .shapes
-            .iter()
-            .any(|cs| shape_contains_text(&cs.shape));
+        let idle_has_label_text = idle_out.shapes.iter().any(|cs| {
+            matches!(
+                &cs.shape,
+                egui::Shape::Text(t) if t.galley.job.text.chars().any(|c| c.is_alphanumeric())
+            )
+        });
         assert!(
-            !idle_has_text,
-            "disk usage bar must not display numbers/text inline by default"
+            !idle_has_label_text,
+            "disk usage bar must not display numbers/text inline by default (icon glyph only)"
         );
 
         let mut after_y_hover = 0.0_f32;

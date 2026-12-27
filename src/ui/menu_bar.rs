@@ -1,6 +1,7 @@
 use crate::state::actions::{can_execute_action, AppAction};
 use crate::state::pane::SortColumn;
-use crate::state::persist::{AccentColor, ThemeMode};
+use crate::state::persist::{AccentColor, Language, ThemeMode};
+use crate::ui::i18n::tr;
 use crate::state::AppState;
 use crate::ui::icons::{
     ghost_toolbar_button, icon_label_job, icon_label_with_check_job, menu_icon_for_action,
@@ -76,13 +77,14 @@ pub fn render_main_menu_bar(
             let tab = state.active_pane().active_tab();
             let in_archive = tab.archive_location.is_some();
 
-            dropdown_menu(ui, "文件 (File)", |ui| {
+            let menu_lang = state.preferences.language;
+            dropdown_menu(ui, tr(menu_lang, "文件 (File)", "File"), |ui| {
                 menu_check(
                     ui,
                     state,
                     text_input_focused,
                     AppAction::QuickView,
-                    "显示右侧预览窗口 (F3 / Ctrl+Q)",
+                    tr(menu_lang, "显示右侧预览窗口 (F3 / Ctrl+Q)", "Quick View / Preview (F3 / Ctrl+Q)"),
                     state.preview.is_open,
                     &mut triggered,
                 );
@@ -91,13 +93,13 @@ pub fn render_main_menu_bar(
                     state,
                     text_input_focused,
                     AppAction::OpenExternal,
-                    "查看 (系统默认程序打开) (F4)",
+                    tr(menu_lang, "查看 (系统默认程序打开) (F4)", "Open with Default App (F4)"),
                     &mut triggered,
                 );
                 let copy_label = if in_archive {
-                    "提取到另一栏 (F5)"
+                    tr(menu_lang, "提取到另一栏 (F5)", "Extract to Opposite Pane (F5)")
                 } else {
-                    "复制到另一栏 (F5)"
+                    tr(menu_lang, "复制到另一栏 (F5)", "Copy to Opposite Pane (F5)")
                 };
                 menu_action(
                     ui,
@@ -112,7 +114,7 @@ pub fn render_main_menu_bar(
                     state,
                     text_input_focused,
                     AppAction::Move,
-                    "移动到另一栏 (F6)",
+                    tr(menu_lang, "移动到另一栏 (F6)", "Move to Opposite Pane (F6)"),
                     &mut triggered,
                 );
                 menu_action(
@@ -120,7 +122,7 @@ pub fn render_main_menu_bar(
                     state,
                     text_input_focused,
                     AppAction::Rename,
-                    "重命名 (F2)",
+                    tr(menu_lang, "重命名 (F2)", "Rename (F2)"),
                     &mut triggered,
                 );
                 menu_action(
@@ -128,7 +130,7 @@ pub fn render_main_menu_bar(
                     state,
                     text_input_focused,
                     AppAction::MultiRename,
-                    "正则批量重命名... (Cmd/Ctrl+M)",
+                    tr(menu_lang, "正则批量重命名... (Cmd/Ctrl+M)", "Multi-Rename... (Cmd/Ctrl+M)"),
                     &mut triggered,
                 );
                 menu_action(
@@ -136,7 +138,7 @@ pub fn render_main_menu_bar(
                     state,
                     text_input_focused,
                     AppAction::TrashDelete,
-                    "移入系统回收站 (F8 / Delete)",
+                    tr(menu_lang, "移入系统回收站 (F8 / Delete)", "Move to Trash (F8 / Delete)"),
                     &mut triggered,
                 );
                 ui.separator();
@@ -145,7 +147,7 @@ pub fn render_main_menu_bar(
                     state,
                     text_input_focused,
                     AppAction::RevealInSystemFileManager,
-                    "在系统文件管理器中显示当前目录",
+                    tr(menu_lang, "在系统文件管理器中显示当前目录", "Reveal in File Manager"),
                     &mut triggered,
                 );
                 menu_action(
@@ -153,18 +155,18 @@ pub fn render_main_menu_bar(
                     state,
                     text_input_focused,
                     AppAction::Quit,
-                    "退出 (Cmd+Q / Alt+F4)",
+                    tr(menu_lang, "退出 (Cmd+Q / Alt+F4)", "Quit (Cmd+Q / Alt+F4)"),
                     &mut triggered,
                 );
             });
 
-            dropdown_menu(ui, "选择 (Mark)", |ui| {
+            dropdown_menu(ui, tr(menu_lang, "选择 (Mark)", "Mark"), |ui| {
                 menu_action(
                     ui,
                     state,
                     text_input_focused,
                     AppAction::SelectAll,
-                    "全选当前可见项 (Cmd/Ctrl+A)",
+                    tr(menu_lang, "全选当前可见项 (Cmd/Ctrl+A)", "Select All (Cmd/Ctrl+A)"),
                     &mut triggered,
                 );
                 menu_action(
@@ -172,7 +174,7 @@ pub fn render_main_menu_bar(
                     state,
                     text_input_focused,
                     AppAction::DeselectAll,
-                    "取消全部选择",
+                    tr(menu_lang, "取消全部选择", "Unselect All"),
                     &mut triggered,
                 );
                 menu_action(
@@ -180,7 +182,7 @@ pub fn render_main_menu_bar(
                     state,
                     text_input_focused,
                     AppAction::InvertSelection,
-                    "反选当前可见项",
+                    tr(menu_lang, "反选当前可见项", "Invert Selection"),
                     &mut triggered,
                 );
                 ui.separator();
@@ -189,18 +191,18 @@ pub fn render_main_menu_bar(
                     state,
                     text_input_focused,
                     AppAction::OpenFilter,
-                    "按通配符 / 关键词过滤... (Cmd/Ctrl+G)",
+                    tr(menu_lang, "按通配符 / 关键词过滤... (Cmd/Ctrl+G)", "Quick Filter... (Cmd/Ctrl+G)"),
                     &mut triggered,
                 );
             });
 
-            dropdown_menu(ui, "命令 (Commands)", |ui| {
+            dropdown_menu(ui, tr(menu_lang, "命令 (Commands)", "Commands"), |ui| {
                 menu_action(
                     ui,
                     state,
                     text_input_focused,
                     AppAction::OpenSearch,
-                    "递归搜索... (Cmd/Ctrl+F)",
+                    tr(menu_lang, "递归搜索... (Cmd/Ctrl+F)", "Search Files... (Cmd/Ctrl+F)"),
                     &mut triggered,
                 );
                 menu_action(
@@ -208,7 +210,7 @@ pub fn render_main_menu_bar(
                     state,
                     text_input_focused,
                     AppAction::CreateDir,
-                    "新建文件夹... (F7)",
+                    tr(menu_lang, "新建文件夹... (F7)", "New Folder... (F7)"),
                     &mut triggered,
                 );
                 ui.separator();
@@ -217,7 +219,7 @@ pub fn render_main_menu_bar(
                     state,
                     text_input_focused,
                     AppAction::NewTab,
-                    "新建标签页 (Cmd/Ctrl+T)",
+                    tr(menu_lang, "新建标签页 (Cmd/Ctrl+T)", "New Tab (Cmd/Ctrl+T)"),
                     &mut triggered,
                 );
                 menu_action(
@@ -225,7 +227,7 @@ pub fn render_main_menu_bar(
                     state,
                     text_input_focused,
                     AppAction::CloseTab,
-                    "关闭当前标签页 (Cmd/Ctrl+W)",
+                    tr(menu_lang, "关闭当前标签页 (Cmd/Ctrl+W)", "Close Tab (Cmd/Ctrl+W)"),
                     &mut triggered,
                 );
                 menu_action(
@@ -233,18 +235,18 @@ pub fn render_main_menu_bar(
                     state,
                     text_input_focused,
                     AppAction::SwapPanes,
-                    "左右面板路径互换",
+                    tr(menu_lang, "左右面板路径互换", "Swap Panes"),
                     &mut triggered,
                 );
             });
 
-            dropdown_menu(ui, "查看 (Show)", |ui| {
+            dropdown_menu(ui, tr(menu_lang, "查看 (Show)", "Show"), |ui| {
                 menu_action(
                     ui,
                     state,
                     text_input_focused,
                     AppAction::Refresh,
-                    "刷新当前目录 (Cmd/Ctrl+R)",
+                    tr(menu_lang, "刷新当前目录 (Cmd/Ctrl+R)", "Refresh (Cmd/Ctrl+R)"),
                     &mut triggered,
                 );
                 menu_action(
@@ -252,7 +254,7 @@ pub fn render_main_menu_bar(
                     state,
                     text_input_focused,
                     AppAction::OpenFilter,
-                    "快速过滤... (Cmd/Ctrl+G / /)",
+                    tr(menu_lang, "快速过滤... (Cmd/Ctrl+G / /)", "Quick Filter... (Cmd/Ctrl+G / /)"),
                     &mut triggered,
                 );
                 menu_check(
@@ -260,7 +262,7 @@ pub fn render_main_menu_bar(
                     state,
                     text_input_focused,
                     AppAction::ToggleHidden,
-                    "显示隐藏文件",
+                    tr(menu_lang, "显示隐藏文件", "Show Hidden Files"),
                     tab.show_hidden,
                     &mut triggered,
                 );
@@ -269,7 +271,7 @@ pub fn render_main_menu_bar(
                     state,
                     text_input_focused,
                     AppAction::QuickView,
-                    "显示右侧预览窗口 (F3 / Ctrl+Q)",
+                    tr(menu_lang, "显示右侧预览窗口 (F3 / Ctrl+Q)", "Quick View / Preview (F3 / Ctrl+Q)"),
                     state.preview.is_open,
                     &mut triggered,
                 );
@@ -278,13 +280,13 @@ pub fn render_main_menu_bar(
                     state,
                     text_input_focused,
                     AppAction::ToggleSidebar,
-                    "显示左侧导航栏",
+                    tr(menu_lang, "显示左侧导航栏", "Show Sidebar"),
                     state.preferences.sidebar_open,
                     &mut triggered,
                 );
                 let theme_label = match state.preferences.theme_mode {
-                    ThemeMode::Dark => "切换到浅色主题 (Light)",
-                    ThemeMode::Light => "切换到深色主题 (Dark)",
+                    ThemeMode::Dark => tr(menu_lang, "切换到浅色主题 (Light)", "Switch to Light Theme"),
+                    ThemeMode::Light => tr(menu_lang, "切换到深色主题 (Dark)", "Switch to Dark Theme"),
                 };
                 menu_action(
                     ui,
@@ -294,10 +296,14 @@ pub fn render_main_menu_bar(
                     theme_label,
                     &mut triggered,
                 );
-                let font_menu_label = format!(
-                    "文件列表字体大小 ({:.0}px)",
-                    state.preferences.file_list_font_size
-                );
+                let font_menu_label = match menu_lang {
+                    Language::ZhCn => {
+                        format!("文件列表字体大小 ({:.0}px)", state.preferences.file_list_font_size)
+                    }
+                    Language::EnUs => {
+                        format!("File List Font Size ({:.0}px)", state.preferences.file_list_font_size)
+                    }
+                };
                 ui.menu_button(icon_label_job(Icon::Type, 16.0, &font_menu_label, 13.5), |ui| {
                     ui.spacing_mut().item_spacing.y = 6.0;
                     ui.spacing_mut().button_padding = egui::vec2(8.0, 5.0);
@@ -306,7 +312,7 @@ pub fn render_main_menu_bar(
                         state,
                         text_input_focused,
                         AppAction::IncreaseFileListFontSize,
-                        "增大字体",
+                    tr(menu_lang, "增大字体", "Increase Font Size"),
                         &mut triggered,
                     );
                     menu_action(
@@ -314,16 +320,16 @@ pub fn render_main_menu_bar(
                         state,
                         text_input_focused,
                         AppAction::DecreaseFileListFontSize,
-                        "减小字体",
+                    tr(menu_lang, "减小字体", "Decrease Font Size"),
                         &mut triggered,
                     );
                 });
                 ui.separator();
                 for (col, name) in [
-                    (SortColumn::Name, "按名称排序"),
-                    (SortColumn::Extension, "按扩展名排序"),
-                    (SortColumn::Size, "按大小排序"),
-                    (SortColumn::Modified, "按修改时间排序"),
+                    (SortColumn::Name, tr(menu_lang, "按名称排序", "Sort by Name")),
+                    (SortColumn::Extension, tr(menu_lang, "按扩展名排序", "Sort by Extension")),
+                    (SortColumn::Size, tr(menu_lang, "按大小排序", "Sort by Size")),
+                    (SortColumn::Modified, tr(menu_lang, "按修改时间排序", "Sort by Modified")),
                 ] {
                     let is_current_sort = tab.sort_order.column == col;
                     let indicator = if is_current_sort {
@@ -347,13 +353,13 @@ pub fn render_main_menu_bar(
                 }
             });
 
-            dropdown_menu(ui, "选项 (Configuration)", |ui| {
+            dropdown_menu(ui, tr(menu_lang, "选项 (Configuration)", "Configuration"), |ui| {
                 menu_check(
                     ui,
                     state,
                     text_input_focused,
                     AppAction::QuickView,
-                    "显示右侧预览窗口 (F3 / Ctrl+Q)",
+                    tr(menu_lang, "显示右侧预览窗口 (F3 / Ctrl+Q)", "Quick View / Preview (F3 / Ctrl+Q)"),
                     state.preview.is_open,
                     &mut triggered,
                 );
@@ -362,11 +368,11 @@ pub fn render_main_menu_bar(
                     state,
                     text_input_focused,
                     AppAction::OpenPreviewSettings,
-                    "预览与媒体模块设置...",
+                    tr(menu_lang, "预览与媒体模块设置...", "Preview & Media Settings..."),
                     &mut triggered,
                 );
                 ui.menu_button(
-                    icon_label_job(Icon::Eye, 16.0, "预览模块快捷开关", 13.5),
+                    icon_label_job(Icon::Eye, 16.0, tr(menu_lang, "预览模块快捷开关", "Preview Modules"), 13.5),
                     |ui| {
                         ui.spacing_mut().item_spacing.y = 6.0;
                         ui.spacing_mut().button_padding = egui::vec2(8.0, 5.0);
@@ -375,7 +381,7 @@ pub fn render_main_menu_bar(
                             state,
                             text_input_focused,
                             AppAction::TogglePreviewImage,
-                            "图片浏览与 EXIF 提取",
+                            tr(menu_lang, "图片浏览与 EXIF 提取", "Image & EXIF"),
                             state.preview_settings.image_enabled,
                             &mut triggered,
                         );
@@ -384,7 +390,7 @@ pub fn render_main_menu_bar(
                             state,
                             text_input_focused,
                             AppAction::TogglePreviewMarkdown,
-                            "Markdown 富文本渲染",
+                            tr(menu_lang, "Markdown 富文本渲染", "Markdown Rendering"),
                             state.preview_settings.markdown_enabled,
                             &mut triggered,
                         );
@@ -393,7 +399,7 @@ pub fn render_main_menu_bar(
                             state,
                             text_input_focused,
                             AppAction::TogglePreviewAudio,
-                            "音频信息与封面预览",
+                            tr(menu_lang, "音频信息与封面预览", "Audio Metadata & Cover"),
                             state.preview_settings.audio_enabled,
                             &mut triggered,
                         );
@@ -402,7 +408,7 @@ pub fn render_main_menu_bar(
                             state,
                             text_input_focused,
                             AppAction::TogglePreviewVideo,
-                            "视频信息与快速预览",
+                            tr(menu_lang, "视频信息与快速预览", "Video Info & Preview"),
                             state.preview_settings.video_enabled,
                             &mut triggered,
                         );
@@ -412,7 +418,7 @@ pub fn render_main_menu_bar(
                             state,
                             text_input_focused,
                             AppAction::OpenPreviewSettings,
-                            "更多详细参数设置...",
+                            tr(menu_lang, "更多详细参数设置...", "More Settings..."),
                             &mut triggered,
                         );
                     },
@@ -423,7 +429,7 @@ pub fn render_main_menu_bar(
                     state,
                     text_input_focused,
                     AppAction::ToggleConfirmTrash,
-                    "确认删除到回收站",
+                    tr(menu_lang, "确认删除到回收站", "Confirm Move to Trash"),
                     state.preferences.confirm_trash,
                     &mut triggered,
                 );
@@ -432,7 +438,7 @@ pub fn render_main_menu_bar(
                     state,
                     text_input_focused,
                     AppAction::ToggleAutoSilentUpdate,
-                    "自动检查并静默下载更新",
+                    tr(menu_lang, "自动检查并静默下载更新", "Auto-check & Silent Updates"),
                     state.preferences.auto_silent_update,
                     &mut triggered,
                 );
@@ -441,13 +447,15 @@ pub fn render_main_menu_bar(
                     state,
                     text_input_focused,
                     AppAction::ToggleTheme,
-                    "深色主题 (Dark Mode)",
+                    tr(menu_lang, "深色主题 (Dark Mode)", "Dark Mode"),
                     state.preferences.theme_mode == ThemeMode::Dark,
                     &mut triggered,
                 );
-                let accent_label = match state.preferences.accent_color {
-                    AccentColor::SystemBlue => "强调色 (macOS 系统蓝)",
-                    AccentColor::LunaPurple => "强调色 (Luna 星夜紫)",
+                let accent_label = match (state.preferences.language, state.preferences.accent_color) {
+                    (Language::ZhCn, AccentColor::SystemBlue) => "强调色 (macOS 系统蓝)",
+                    (Language::ZhCn, AccentColor::LunaPurple) => "强调色 (Luna 星夜紫)",
+                    (Language::EnUs, AccentColor::SystemBlue) => "Accent (System Blue)",
+                    (Language::EnUs, AccentColor::LunaPurple) => "Accent (Luna Purple)",
                 };
                 ui.menu_button(icon_label_job(Icon::Palette, 16.0, accent_label, 13.5), |ui| {
                     ui.spacing_mut().item_spacing.y = 6.0;
@@ -457,7 +465,7 @@ pub fn render_main_menu_bar(
                         state,
                         text_input_focused,
                         AppAction::SetAccentColor(AccentColor::SystemBlue),
-                        "macOS 系统蓝 (System Blue)",
+                        tr(state.preferences.language, "macOS 系统蓝 (System Blue)", "System Blue"),
                         state.preferences.accent_color == AccentColor::SystemBlue,
                         &mut triggered,
                     );
@@ -466,8 +474,34 @@ pub fn render_main_menu_bar(
                         state,
                         text_input_focused,
                         AppAction::SetAccentColor(AccentColor::LunaPurple),
-                        "Luna 星夜紫 (Luna Purple)",
+                        tr(state.preferences.language, "Luna 星夜紫 (Luna Purple)", "Luna Purple"),
                         state.preferences.accent_color == AccentColor::LunaPurple,
+                        &mut triggered,
+                    );
+                });
+                let lang_label = match state.preferences.language {
+                    Language::ZhCn => "语言 (中文)",
+                    Language::EnUs => "Language (English)",
+                };
+                ui.menu_button(icon_label_job(Icon::Globe, 16.0, lang_label, 13.5), |ui| {
+                    ui.spacing_mut().item_spacing.y = 6.0;
+                    ui.spacing_mut().button_padding = egui::vec2(8.0, 5.0);
+                    menu_check(
+                        ui,
+                        state,
+                        text_input_focused,
+                        AppAction::SetLanguage(Language::ZhCn),
+                        "中文 (简体)",
+                        state.preferences.language == Language::ZhCn,
+                        &mut triggered,
+                    );
+                    menu_check(
+                        ui,
+                        state,
+                        text_input_focused,
+                        AppAction::SetLanguage(Language::EnUs),
+                        "English",
+                        state.preferences.language == Language::EnUs,
                         &mut triggered,
                     );
                 });
@@ -476,7 +510,7 @@ pub fn render_main_menu_bar(
                     state,
                     text_input_focused,
                     AppAction::SaveWorkspaceNow,
-                    "立即保存当前工作区布局",
+                    tr(menu_lang, "立即保存当前工作区布局", "Save Workspace Now"),
                     &mut triggered,
                 );
                 menu_action(
@@ -484,18 +518,18 @@ pub fn render_main_menu_bar(
                     state,
                     text_input_focused,
                     AppAction::ResetColumnWidths,
-                    "重置列宽为默认值",
+                    tr(menu_lang, "重置列宽为默认值", "Reset Column Widths"),
                     &mut triggered,
                 );
             });
 
-            dropdown_menu(ui, "帮助 (Help)", |ui| {
+            dropdown_menu(ui, tr(menu_lang, "帮助 (Help)", "Help"), |ui| {
                 menu_action(
                     ui,
                     state,
                     text_input_focused,
                     AppAction::OpenShortcutsHelp,
-                    "快捷键速查表",
+                    tr(menu_lang, "快捷键速查表", "Keyboard Shortcuts"),
                     &mut triggered,
                 );
                 menu_action(
@@ -503,7 +537,7 @@ pub fn render_main_menu_bar(
                     state,
                     text_input_focused,
                     AppAction::CheckForUpdates,
-                    "检查更新...",
+                    tr(menu_lang, "检查更新...", "Check for Updates..."),
                     &mut triggered,
                 );
                 menu_action(
@@ -511,7 +545,7 @@ pub fn render_main_menu_bar(
                     state,
                     text_input_focused,
                     AppAction::OpenAbout,
-                    "关于 Luna Commander",
+                    tr(menu_lang, "关于 Luna Commander", "About Luna Commander"),
                     &mut triggered,
                 );
             });
@@ -568,7 +602,7 @@ pub fn render_icon_toolbar(
                 ui,
                 Icon::PanelRight,
                 14.0,
-                "预览 F3",
+                tr(state.preferences.language, "预览 F3", "Preview F3"),
                 12.5,
                 preview_fill,
                 preview_stroke,
@@ -576,7 +610,11 @@ pub fn render_icon_toolbar(
                 preview_enabled,
                 24.0,
             )
-            .on_hover_text("切换右侧预览窗口 (F3 / Ctrl+Q)")
+            .on_hover_text(tr(
+                state.preferences.language,
+                "切换右侧预览窗口 (F3 / Ctrl+Q)",
+                "Toggle Quick View / Preview panel (F3 / Ctrl+Q)",
+            ))
             .clicked()
             {
                 triggered = Some(AppAction::QuickView);
@@ -585,13 +623,14 @@ pub fn render_icon_toolbar(
             toolbar_vertical_divider(ui, pal.toolbar_divider);
 
             // Group 2: Tabs & Pane Swap
+            let lang = state.preferences.language;
             toolbar_btn(
                 ui,
                 state,
                 text_input_focused,
                 AppAction::NewTab,
-                "标签",
-                "新建标签页 (Cmd/Ctrl+T)",
+                tr(lang, "标签", "Tab"),
+                tr(lang, "新建标签页 (Cmd/Ctrl+T)", "New tab (Cmd/Ctrl+T)"),
                 false,
                 &mut triggered,
             );
@@ -600,8 +639,8 @@ pub fn render_icon_toolbar(
                 state,
                 text_input_focused,
                 AppAction::CloseTab,
-                "关闭",
-                "关闭当前标签页 (Cmd/Ctrl+W)",
+                tr(lang, "关闭", "Close"),
+                tr(lang, "关闭当前标签页 (Cmd/Ctrl+W)", "Close current tab (Cmd/Ctrl+W)"),
                 false,
                 &mut triggered,
             );
@@ -610,8 +649,8 @@ pub fn render_icon_toolbar(
                 state,
                 text_input_focused,
                 AppAction::SwapPanes,
-                "互换",
-                "左右面板路径互换",
+                tr(lang, "互换", "Swap"),
+                tr(lang, "左右面板路径互换", "Swap left and right pane paths"),
                 false,
                 &mut triggered,
             );
@@ -624,8 +663,8 @@ pub fn render_icon_toolbar(
                 state,
                 text_input_focused,
                 AppAction::CreateDir,
-                "新建",
-                "新建文件夹 (F7)",
+                tr(lang, "新建", "New"),
+                tr(lang, "新建文件夹 (F7)", "New folder (F7)"),
                 false,
                 &mut triggered,
             );
@@ -634,11 +673,15 @@ pub fn render_icon_toolbar(
                 state,
                 text_input_focused,
                 AppAction::CopyOrExtract,
-                if in_archive { "提取" } else { "复制" },
                 if in_archive {
-                    "提取到另一栏 (F5)"
+                    tr(lang, "提取", "Extract")
                 } else {
-                    "复制到另一栏 (F5)"
+                    tr(lang, "复制", "Copy")
+                },
+                if in_archive {
+                    tr(lang, "提取到另一栏 (F5)", "Extract to opposite pane (F5)")
+                } else {
+                    tr(lang, "复制到另一栏 (F5)", "Copy to opposite pane (F5)")
                 },
                 false,
                 &mut triggered,
@@ -648,8 +691,8 @@ pub fn render_icon_toolbar(
                 state,
                 text_input_focused,
                 AppAction::Move,
-                "移动",
-                "移动到另一栏 (F6)",
+                tr(lang, "移动", "Move"),
+                tr(lang, "移动到另一栏 (F6)", "Move to opposite pane (F6)"),
                 false,
                 &mut triggered,
             );
@@ -658,8 +701,8 @@ pub fn render_icon_toolbar(
                 state,
                 text_input_focused,
                 AppAction::MultiRename,
-                "批量重命名",
-                "正则批量重命名 (Cmd/Ctrl+M)",
+                tr(lang, "批量重命名", "Multi-Rename"),
+                tr(lang, "正则批量重命名 (Cmd/Ctrl+M)", "Batch rename with regex (Cmd/Ctrl+M)"),
                 false,
                 &mut triggered,
             );
@@ -668,8 +711,8 @@ pub fn render_icon_toolbar(
                 state,
                 text_input_focused,
                 AppAction::TrashDelete,
-                "回收站",
-                "移入系统回收站 (F8 / Delete)",
+                tr(lang, "回收站", "Trash"),
+                tr(lang, "移入系统回收站 (F8 / Delete)", "Move to Trash (F8 / Delete)"),
                 false,
                 &mut triggered,
             );
@@ -682,8 +725,8 @@ pub fn render_icon_toolbar(
                 state,
                 text_input_focused,
                 AppAction::OpenSearch,
-                "搜索",
-                "递归搜索 (Cmd/Ctrl+F)",
+                tr(lang, "搜索", "Search"),
+                tr(lang, "递归搜索 (Cmd/Ctrl+F)", "Recursive search (Cmd/Ctrl+F)"),
                 state.search.is_open,
                 &mut triggered,
             );
@@ -692,8 +735,8 @@ pub fn render_icon_toolbar(
                 state,
                 text_input_focused,
                 AppAction::CopySelectedPathsToClipboard,
-                "复制路径",
-                "复制当前选中路径到剪贴板",
+                tr(lang, "复制路径", "Copy Path"),
+                tr(lang, "复制当前选中路径到剪贴板", "Copy selected paths to clipboard"),
                 false,
                 &mut triggered,
             );
@@ -703,10 +746,10 @@ pub fn render_icon_toolbar(
                 text_input_focused,
                 AppAction::ToggleTheme,
                 match state.preferences.theme_mode {
-                    ThemeMode::Dark => "浅色",
-                    ThemeMode::Light => "深色",
+                    ThemeMode::Dark => tr(lang, "浅色", "Light"),
+                    ThemeMode::Light => tr(lang, "深色", "Dark"),
                 },
-                "切换深色 / 浅色主题",
+                tr(lang, "切换深色 / 浅色主题", "Toggle Dark / Light theme"),
                 false,
                 &mut triggered,
             );

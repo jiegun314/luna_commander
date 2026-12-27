@@ -15,8 +15,8 @@ pub use markdown::{is_supported_markdown_extension, load_markdown_preview};
 pub use pdf::{is_supported_pdf_extension, load_pdf_preview};
 pub use video::{
     DEFAULT_VIDEO_PREVIEW_MAX_WIDTH, VideoFrameSlot, VideoMetadata, VideoPlaybackParams,
-    VideoPoster, is_video_file, load_video_preview_with_options, probe_ffmpeg_status,
-    run_video_stream,
+    VideoPoster, is_video_file, load_video_preview_with_options, load_video_thumbnail,
+    probe_ffmpeg_status, run_video_stream,
 };
 
 use crate::state::persist::PreviewSettings;

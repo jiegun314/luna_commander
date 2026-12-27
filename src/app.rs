@@ -72,6 +72,7 @@ impl FileManagerApp {
             state.preferences.theme_mode,
             state.preferences.accent_color,
         );
+        crate::ui::i18n::set_current_language(&cc.egui_ctx, state.preferences.language);
 
         let last_watched_dirs = state.collect_watched_dirs();
         worker.send(IoCommand::SyncWatchedDirs {
@@ -995,6 +996,11 @@ impl FileManagerApp {
                 apply_theme(ctx, self.state.preferences.theme_mode, accent);
                 self.mark_state_dirty();
             }
+            AppAction::SetLanguage(lang) => {
+                self.state.preferences.language = lang;
+                crate::ui::i18n::set_current_language(ctx, lang);
+                self.mark_state_dirty();
+            }
             AppAction::ToggleSidebar => {
                 self.state.preferences.sidebar_open = !self.state.preferences.sidebar_open;
                 self.mark_state_dirty();
@@ -1794,7 +1800,8 @@ impl FileManagerApp {
                 if self.thumbnail_requested.insert(path.clone()) {
                     self.worker.send(IoCommand::LoadThumbnail {
                         path,
-                        max_dimension: 192,
+                        max_dimension: 256,
+                        custom_ffmpeg_dir: self.state.preview_settings.ffmpeg_custom_dir.clone(),
                     });
                 }
             }

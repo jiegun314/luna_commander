@@ -73,15 +73,6 @@ impl ViewMode {
         ViewMode::LargeIcons,
         ViewMode::Cards,
     ];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            ViewMode::Details => "详细信息",
-            ViewMode::List => "列表",
-            ViewMode::LargeIcons => "大图标",
-            ViewMode::Cards => "卡片",
-        }
-    }
 }
 
 /// Column used to sort entries in a file table.

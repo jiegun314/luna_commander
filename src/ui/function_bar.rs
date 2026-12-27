@@ -1,6 +1,7 @@
 use crate::state::actions::{can_execute_action, AppAction};
 use crate::state::persist::ThemeMode;
 use crate::state::AppState;
+use crate::ui::i18n::tr;
 use crate::ui::theme::palette_with_accent;
 
 /// Renders the Total Commander-style bottom Function Key Bar (`F3`–`F8`).
@@ -18,46 +19,79 @@ pub fn render_function_key_bar(
         .archive_location
         .is_some();
 
+    let lang = state.preferences.language;
     let items: [(AppAction, &str, &str, &str); 6] = [
         (
             AppAction::QuickView,
             "F3",
-            "预览",
-            "切换右侧预览窗口 (F3 / Fn+F3 / Ctrl+Q)",
+            tr(lang, "预览", "Preview"),
+            tr(
+                lang,
+                "切换右侧预览窗口 (F3 / Fn+F3 / Ctrl+Q)",
+                "Toggle Quick View / Preview panel (F3 / Fn+F3 / Ctrl+Q)",
+            ),
         ),
         (
             AppAction::OpenExternal,
             "F4",
-            "查看",
-            "使用系统默认程序打开查看 (F4 / Fn+F4)",
+            tr(lang, "查看", "View"),
+            tr(
+                lang,
+                "使用系统默认程序打开查看 (F4 / Fn+F4)",
+                "Open with system default app (F4 / Fn+F4)",
+            ),
         ),
         (
             AppAction::CopyOrExtract,
             "F5",
-            if in_archive { "提取" } else { "复制" },
             if in_archive {
-                "Extract selected archive items to opposite pane (F5 / Fn+F5)"
+                tr(lang, "提取", "Extract")
             } else {
-                "Copy selected items to opposite pane (F5 / Fn+F5)"
+                tr(lang, "复制", "Copy")
+            },
+            if in_archive {
+                tr(
+                    lang,
+                    "提取所选归档项到对侧面板 (F5 / Fn+F5)",
+                    "Extract selected archive items to opposite pane (F5 / Fn+F5)",
+                )
+            } else {
+                tr(
+                    lang,
+                    "复制所选项到对侧面板 (F5 / Fn+F5)",
+                    "Copy selected items to opposite pane (F5 / Fn+F5)",
+                )
             },
         ),
         (
             AppAction::Move,
             "F6",
-            "移动",
-            "Move selected items to opposite pane (F6 / Fn+F6)",
+            tr(lang, "移动", "Move"),
+            tr(
+                lang,
+                "移动所选项到对侧面板 (F6 / Fn+F6)",
+                "Move selected items to opposite pane (F6 / Fn+F6)",
+            ),
         ),
         (
             AppAction::CreateDir,
             "F7",
-            "新建文件夹",
-            "Create a new folder in active pane (F7 / Fn+F7)",
+            tr(lang, "新建文件夹", "New Folder"),
+            tr(
+                lang,
+                "在当前面板新建文件夹 (F7 / Fn+F7)",
+                "Create a new folder in active pane (F7 / Fn+F7)",
+            ),
         ),
         (
             AppAction::TrashDelete,
             "F8",
-            "删除",
-            "Move selected items to OS Trash / Recycle Bin (F8 / Delete)",
+            tr(lang, "删除", "Delete"),
+            tr(
+                lang,
+                "将所选项移入系统回收站 (F8 / Delete)",
+                "Move selected items to OS Trash / Recycle Bin (F8 / Delete)",
+            ),
         ),
     ];
 
@@ -220,16 +254,16 @@ pub fn render_function_key_bar(
                         let gap = 5.0;
                         let total_w = key_galley.size().x + gap + text_galley.size().x;
                         let start_x = rect.center().x - total_w * 0.5;
-                        let key_cy = if key_galley.mesh_bounds.is_positive() {
-                            key_galley.mesh_bounds.center().y
-                        } else {
-                            key_galley.size().y * 0.5
-                        };
-                        let text_cy = if text_galley.mesh_bounds.is_positive() {
-                            text_galley.mesh_bounds.center().y
-                        } else {
-                            text_galley.size().y * 0.5
-                        };
+                        let key_cy = crate::ui::icons::text_optical_center_y(
+                            &cols[idx],
+                            egui::FontId::proportional(11.0),
+                            key_label,
+                        );
+                        let text_cy = crate::ui::icons::text_optical_center_y(
+                            &cols[idx],
+                            egui::FontId::proportional(12.5),
+                            action_label,
+                        );
                         painter.galley(
                             egui::pos2(start_x, rect.center().y - key_cy),
                             key_galley,

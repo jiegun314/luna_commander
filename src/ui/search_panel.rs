@@ -52,12 +52,16 @@ pub fn render_search_panel(
             }
             // Row 1: Root directory & quick root selectors
             crate::ui::centered_row(ui, 30.0, |ui| {
-                ui.strong("查找");
-                ui.label("目录:");
+                ui.strong(crate::ui::i18n::t(ui.ctx(), "查找", "Search"));
+                ui.label(crate::ui::i18n::t(ui.ctx(), "目录:", "In:"));
                 let root_resp = ui.add(
                     crate::ui::centered_singleline(&mut search.root_dir_input)
                         .desired_width(280.0)
-                        .hint_text("输入要查找的目录路径..."),
+                        .hint_text(crate::ui::i18n::t(
+                            ui.ctx(),
+                            "输入要查找的目录路径...",
+                            "Enter directory path to search...",
+                        )),
                 );
                 if root_resp.gained_focus() {
                     search.results_focused = false;
@@ -69,14 +73,14 @@ pub fn render_search_panel(
                 }
 
                 if ui
-                    .add(search_panel_button("当前面板"))
+                    .add(search_panel_button(crate::ui::i18n::t(ui.ctx(), "当前面板", "Active")))
                     .on_hover_text(active_dir.to_string_lossy().as_ref())
                     .clicked()
                 {
                     actions.push(SearchPanelAction::UseActivePaneRoot);
                 }
                 if ui
-                    .add(search_panel_button("对侧面板"))
+                    .add(search_panel_button(crate::ui::i18n::t(ui.ctx(), "对侧面板", "Opposite")))
                     .on_hover_text(opposite_dir.to_string_lossy().as_ref())
                     .clicked()
                 {
@@ -84,10 +88,10 @@ pub fn render_search_panel(
                 }
 
                 ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                    if ui.add(search_panel_button("关闭 (Esc)")).clicked() {
+                    if ui.add(search_panel_button(crate::ui::i18n::t(ui.ctx(), "关闭 (Esc)", "Close (Esc)"))).clicked() {
                         actions.push(SearchPanelAction::ClosePanel);
                     }
-                    if ui.add(search_panel_button("清空")).clicked() {
+                    if ui.add(search_panel_button(crate::ui::i18n::t(ui.ctx(), "清空", "Clear"))).clicked() {
                         actions.push(SearchPanelAction::ClearResults);
                     }
                 });
@@ -97,11 +101,15 @@ pub fn render_search_panel(
 
             // Row 2: Query input, options, Search/Stop button, and live status
             crate::ui::centered_row(ui, 30.0, |ui| {
-                ui.label("名称:");
+                ui.label(crate::ui::i18n::t(ui.ctx(), "名称:", "Name:"));
                 let query_resp = ui.add(
                     crate::ui::centered_singleline(&mut search.query)
                         .desired_width(240.0)
-                        .hint_text("文件名或通配符 (*, ?)"),
+                        .hint_text(crate::ui::i18n::t(
+                            ui.ctx(),
+                            "文件名或通配符 (*, ?)",
+                            "File name or wildcard (*, ?)",
+                        )),
                 );
 
                 if search.focus_query_requested {
@@ -123,43 +131,72 @@ pub fn render_search_panel(
                 }
 
                 ui.toggle_value(&mut search.case_sensitive, "Aa")
-                    .on_hover_text("区分大小写");
+                    .on_hover_text(crate::ui::i18n::t(ui.ctx(), "区分大小写", "Case sensitive"));
                 ui.toggle_value(&mut search.include_hidden, ".*")
-                    .on_hover_text("包含隐藏文件");
+                    .on_hover_text(crate::ui::i18n::t(ui.ctx(), "包含隐藏文件", "Include hidden files"));
 
                 if search.is_running {
-                    if ui.add(search_panel_button("停止")).clicked() {
+                    if ui.add(search_panel_button(crate::ui::i18n::t(ui.ctx(), "停止", "Stop"))).clicked() {
                         actions.push(SearchPanelAction::StopSearch);
                     }
-                } else if ui.add(search_panel_button("查找")).clicked() {
+                } else if ui.add(search_panel_button(crate::ui::i18n::t(ui.ctx(), "查找", "Find"))).clicked() {
                     actions.push(SearchPanelAction::StartSearch);
                 }
 
                 let status_label = if search.is_running {
-                    format!(
-                        "正在扫描...（已扫描 {} 项，匹配 {} 项）",
-                        search.scanned_count,
-                        search.results.len()
-                    )
+                    match crate::ui::i18n::current_language(ui.ctx()) {
+                        crate::state::persist::Language::ZhCn => format!(
+                            "正在扫描...（已扫描 {} 项，匹配 {} 项）",
+                            search.scanned_count,
+                            search.results.len()
+                        ),
+                        crate::state::persist::Language::EnUs => format!(
+                            "Scanning... ({} scanned, {} matched)",
+                            search.scanned_count,
+                            search.results.len()
+                        ),
+                    }
                 } else if search.hit_limit {
-                    format!(
-                        "已达上限（{}）— 已扫描 {} 项，匹配 {} 项",
-                        search.max_results,
-                        search.scanned_count,
-                        search.results.len()
-                    )
+                    match crate::ui::i18n::current_language(ui.ctx()) {
+                        crate::state::persist::Language::ZhCn => format!(
+                            "已达上限（{}）— 已扫描 {} 项，匹配 {} 项",
+                            search.max_results,
+                            search.scanned_count,
+                            search.results.len()
+                        ),
+                        crate::state::persist::Language::EnUs => format!(
+                            "Limit reached ({}) — {} scanned, {} matched",
+                            search.max_results,
+                            search.scanned_count,
+                            search.results.len()
+                        ),
+                    }
                 } else if search.cancelled {
-                    format!(
-                        "已停止 — 已扫描 {} 项，匹配 {} 项",
-                        search.scanned_count,
-                        search.results.len()
-                    )
+                    match crate::ui::i18n::current_language(ui.ctx()) {
+                        crate::state::persist::Language::ZhCn => format!(
+                            "已停止 — 已扫描 {} 项，匹配 {} 项",
+                            search.scanned_count,
+                            search.results.len()
+                        ),
+                        crate::state::persist::Language::EnUs => format!(
+                            "Stopped — {} scanned, {} matched",
+                            search.scanned_count,
+                            search.results.len()
+                        ),
+                    }
                 } else {
-                    format!(
-                        "已扫描 {} 项，匹配 {} 项",
-                        search.scanned_count,
-                        search.results.len()
-                    )
+                    match crate::ui::i18n::current_language(ui.ctx()) {
+                        crate::state::persist::Language::ZhCn => format!(
+                            "已扫描 {} 项，匹配 {} 项",
+                            search.scanned_count,
+                            search.results.len()
+                        ),
+                        crate::state::persist::Language::EnUs => format!(
+                            "{} scanned, {} matched",
+                            search.scanned_count,
+                            search.results.len()
+                        ),
+                    }
                 };
                 ui.weak(status_label);
             });
@@ -175,6 +212,7 @@ pub fn render_search_panel(
                 None
             };
 
+            let search_lang = crate::ui::i18n::current_language(ui.ctx());
             let mut table = TableBuilder::new(ui)
                 .id_salt("search_results_table")
                 .striped(true)
@@ -199,18 +237,18 @@ pub fn render_search_panel(
             table
                 .header(20.0, |mut header| {
                     header.col(|ui| {
-                        ui.strong("名称");
+                        ui.strong(crate::ui::i18n::t(ui.ctx(), "名称", "Name"));
                     });
                     header.col(|ui| {
-                        ui.strong("类型");
+                        ui.strong(crate::ui::i18n::t(ui.ctx(), "类型", "Type"));
                     });
                     header.col(|ui| {
                         ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                            ui.strong("大小");
+                            ui.strong(crate::ui::i18n::t(ui.ctx(), "大小", "Size"));
                         });
                     });
                     header.col(|ui| {
-                        ui.strong("修改时间");
+                        ui.strong(crate::ui::i18n::t(ui.ctx(), "修改时间", "Modified"));
                     });
                 })
                 .body(|body| {
@@ -222,7 +260,11 @@ pub fn render_search_panel(
                         let Some(item) = search.results.get(row_idx) else {
                             return;
                         };
-                        let type_label = if item.is_dir { "<目录>" } else { "文件" };
+                        let type_label = if item.is_dir {
+                            crate::ui::i18n::tr(search_lang, "<目录>", "<DIR>")
+                        } else {
+                            crate::ui::i18n::tr(search_lang, "文件", "File")
+                        };
                         let size_label = item
                             .size
                             .map(format_bytes)
