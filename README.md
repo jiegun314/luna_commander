@@ -118,6 +118,43 @@ Prebuilt **macOS (`.app`)** and **Windows (`x86_64`)** archives are built automa
 
 ## Changelog
 
+### v0.2.3
+- **Added**:
+  - **Complete English / Chinese Localization (`i18n`)**: Added zero-dependency `src/ui/i18n.rs` with live language switching in `Configuration → Language` (defaults to `中文 (简体)`). Translated menus, toolbars, function key bar, sidebar sections & system locations, path bar tooltips, search panel, preview panel, About/Tech Stack, update status messages, Preview & Media Settings, Shortcuts Help, Properties, and all file operation dialogs.
+  - **Video Thumbnails in Large Icons View**: Added async `load_video_thumbnail` via `ffmpeg` (extracting frame at `1.0s`, falling back to `0.0s`) with custom `ffmpeg` directory support and a corner play badge on video tiles; gracefully falls back to the default video icon when `ffmpeg` is unavailable.
+  - **Disk Icon Indicator**: Added a `HardDrive` icon beside the per-pane disk occupancy bar, tinting softly on `≥ 90%` usage and brightening on hover.
+- **Changed**:
+  - **Large Icons Cover Crop & Larger Tiles**: Increased tile size (`112×114`) and thumbnail box (`content_w × 68`, `max_dimension: 256`), switching from aspect-fit to uniform full-width center-cover crop (`object-fit: cover`, slightly biased upward for portraits) so portrait, 4:3, and 16:9 thumbnails align cleanly with the maximum filename width.
+  - **macOS Neutral Light Theme**: Refined light-mode grays to Sequoia/Finder-inspired neutral tones (`#F5F5F7` window background, `#FAFAFC` zebra/inactive panes, `#1D1D1F` / `#6E6E73` text, lighter hairline dividers, solid `#98989F` disabled toolbar foreground, and softer `#E5484D` warning red).
+  - **Sidebar Section Headers**: Applied Finder-style subtle semibold weight and extra inter-section spacing (`8px`) while keeping section headers smaller (`11.5px`) than row items (`13.5px`).
+- **Fixed**:
+  - **English Optical Vertical Centering**: Introduced `text_optical_center_y` using fixed reference glyphs (`"H"` for Latin, `"中"` for CJK) across toolbar buttons, `Preview F3` pill, bottom function key bar, sidebar Quick Launch rows, and Preview Settings tabs so words with and without descenders align cleanly on one baseline with Lucide icons.
+  - **Preview Header Filename Truncation**: Right-aligned preview header buttons now reserve space first so long archive/file names truncate cleanly with hover tooltips instead of overlapping controls.
+  - **Path Bar Tooltips**: Localized remaining hardcoded English tooltips (`Parent directory`, `Refresh`, `Toggle hidden files`, `Edit path`) and path input placeholder.
+
+### v0.2.2
+- **Added**:
+  - **Per-Pane View Modes**: Added switcher for `Details`, `List`, `Large Icons`, and `Cards` layouts per pane tab.
+  - **Async Lazy Thumbnails**: Loaded image and PDF thumbnails asynchronously on demand in `Large Icons` mode with bounded caching (`256` entries).
+- **Changed**:
+  - Removed duplicate sidebar bottom action buttons and duplicate toolbar buttons already accessible in the pane headers.
+
+### v0.2.1
+- **Changed**:
+  - Upgraded toolchain and core UI dependencies to **Rust `1.101` (2024 Edition)**, **`egui` / `eframe` / `egui_extras` `0.38.1`**, **`egui_commonmark` `0.27.0`**, **`lucide-icons` `1.96.0`**, and **`trash` `5.4.2`**, and updated the About dialog tech stack table.
+
+### v0.2.0
+- **Added**:
+  - **PDF Preview**: Native `CoreGraphics` rendering on macOS with cross-platform `pdftoppm` fallback and dedicated PDF tab in Preview & Media Settings.
+  - **Archive Preview & 7z Support**: Multi-level browsing, drag-to-extract, and context-menu extraction for `.zip`, `.tar.gz`, `.tgz`, and `.7z` (via system `bsdtar`/`tar`), plus an Archive settings tab.
+  - **HEIC & Broad Image Format Support**: Added `HEIC` preview and expanded common image formats (`tga`, `pnm`, `hdr`, macOS `sips`).
+  - **Detached Preview Window**: Added pop-out button to open previews in an independent resizable window.
+- **Changed**:
+  - Refined compact connected folder-tab contour, macOS neutral palette, optical glyph centering, emphasized `预览 F3` button, and single-line image preview toolbar.
+  - Improved resize responsiveness (`sync_window_size`, `Galley` reuse) and enabled native Metal (macOS) / DirectX 12 & Vulkan (Windows) rendering backends.
+- **Fixed**:
+  - Replaced dev-only `tempfile::TempDir` with RAII `PdfStageTempDir` in non-macOS PDF fallback to fix Windows release builds.
+
 ### v0.1.15
 - **Added**:
   - **Native Application Icons in Quick Launch (`应用直达`)**: Extracts real OS icons asynchronously in the background worker (`NSWorkspace::iconForFile:` → `NSBitmapImageRep` PNG on **macOS**; `SHGetFileInfoW` / `GetIconInfo` / `GetDIBits` with legacy mask alpha fallback & handle cleanup on **Windows**), caches `egui::TextureHandle` entries in `SidebarState`, and gracefully falls back to `Icon::Rocket` while loading or on unsupported platforms.
