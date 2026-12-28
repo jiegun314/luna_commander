@@ -734,19 +734,126 @@ pub fn entry_icon(entry: &DirEntryInfo) -> Icon {
         .unwrap_or_default();
 
     match ext.as_str() {
-        "rs" | "py" | "js" | "ts" | "tsx" | "jsx" | "c" | "cpp" | "h" | "hpp" | "go"
-        | "java" | "kt" | "swift" | "json" | "toml" | "yaml" | "yml" | "xml" | "html"
-        | "css" | "scss" | "sh" | "zsh" | "sql" => Icon::FileCode,
-        "txt" | "md" | "markdown" | "log" | "csv" | "ini" | "conf" | "env" | "pdf" | "doc"
-        | "docx" => Icon::FileText,
-        "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "bmp" | "ico" | "icns" | "tiff" => {
-            Icon::FileImage
+        // MS Office & compatible document suites
+        "doc" | "docx" | "docm" | "dot" | "dotx" | "dotm" | "rtf" | "odt" | "pages" => {
+            Icon::FileText
         }
+        "xls" | "xlsx" | "xlsm" | "xlsb" | "xlt" | "xltx" | "xltm" | "csv" | "tsv" | "ods"
+        | "numbers" => Icon::FileSpreadsheet,
+        "ppt" | "pptx" | "pptm" | "pot" | "potx" | "potm" | "pps" | "ppsx" | "odp" | "key" => {
+            Icon::Presentation
+        }
+        "mdb" | "accdb" | "db" | "sqlite" | "sqlite3" => Icon::Database,
+        "msg" | "eml" | "pst" | "ost" => Icon::Mail,
+        "one" | "onetoc2" => Icon::BookOpen,
+        "pdf" => Icon::FileText,
+
+        // Archives (beyond previewable set)
+        "rar" | "bz2" | "xz" | "zst" | "dmg" | "iso" => Icon::FileArchive,
+
+        // Source code & web
+        "rs" | "py" | "js" | "ts" | "tsx" | "jsx" | "c" | "cpp" | "h" | "hpp" | "go" | "java"
+        | "kt" | "swift" | "json" | "xml" | "html" | "css" | "scss" | "sql" | "vue" | "svelte"
+        | "php" | "rb" => Icon::FileCode,
+
+        // Shell scripts
+        "sh" | "zsh" | "bash" | "bat" | "cmd" | "ps1" => Icon::Terminal,
+
+        // Config & plain text
+        "toml" | "yaml" | "yml" | "ini" | "conf" | "cfg" | "env" => Icon::Settings,
+        "txt" | "md" | "markdown" | "log" => Icon::FileText,
+
+        // Images, audio, video
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "bmp" | "ico" | "icns" | "tiff"
+        | "tif" | "heic" | "heif" | "avif" => Icon::FileImage,
         "mp3" | "flac" | "wav" | "ogg" | "oga" | "opus" | "m4a" | "aac" | "aiff" | "aif"
         | "wma" | "wv" | "mpc" | "ape" | "spx" => Icon::Music,
         "mp4" | "mkv" | "mov" | "avi" | "webm" | "m4v" | "flv" | "wmv" | "mpg" | "mpeg"
         | "mts" | "m2ts" | "3gp" | "ogv" => Icon::Film,
+
+        // Apps / installers & fonts
+        "exe" | "msi" | "app" | "pkg" | "deb" | "rpm" | "appimage" => Icon::AppWindow,
+        "ttf" | "otf" | "woff" | "woff2" | "ttc" => Icon::Type,
+
         _ => Icon::File,
+    }
+}
+
+/// Returns a distinct brand/semantic color for file icons (notably MS Office Word/Excel/PowerPoint,
+/// Access, Outlook, OneNote, and PDF). Falls back to `default_color` for other entries.
+pub fn entry_icon_color(
+    entry: &DirEntryInfo,
+    theme_mode: ThemeMode,
+    default_color: Color32,
+) -> Color32 {
+    if entry.name == ".." || entry.is_dir || entry.metadata_error.is_some() {
+        return default_color;
+    }
+    let ext = entry
+        .path
+        .extension()
+        .map(|e| e.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    let is_dark = theme_mode == ThemeMode::Dark;
+    match ext.as_str() {
+        // Word — official blue
+        "doc" | "docx" | "docm" | "dot" | "dotx" | "dotm" | "rtf" | "odt" | "pages" => {
+            if is_dark {
+                Color32::from_rgb(91, 155, 213)
+            } else {
+                Color32::from_rgb(43, 87, 154)
+            }
+        }
+        // Excel — official green
+        "xls" | "xlsx" | "xlsm" | "xlsb" | "xlt" | "xltx" | "xltm" | "csv" | "tsv" | "ods"
+        | "numbers" => {
+            if is_dark {
+                Color32::from_rgb(77, 184, 122)
+            } else {
+                Color32::from_rgb(33, 115, 70)
+            }
+        }
+        // PowerPoint — official orange
+        "ppt" | "pptx" | "pptm" | "pot" | "potx" | "potm" | "pps" | "ppsx" | "odp" | "key" => {
+            if is_dark {
+                Color32::from_rgb(240, 124, 86)
+            } else {
+                Color32::from_rgb(210, 71, 38)
+            }
+        }
+        // Access / database — burgundy
+        "mdb" | "accdb" | "db" | "sqlite" | "sqlite3" => {
+            if is_dark {
+                Color32::from_rgb(220, 107, 110)
+            } else {
+                Color32::from_rgb(164, 55, 58)
+            }
+        }
+        // Outlook / mail — sky blue
+        "msg" | "eml" | "pst" | "ost" => {
+            if is_dark {
+                Color32::from_rgb(89, 177, 246)
+            } else {
+                Color32::from_rgb(0, 120, 212)
+            }
+        }
+        // OneNote — purple
+        "one" | "onetoc2" => {
+            if is_dark {
+                Color32::from_rgb(180, 122, 217)
+            } else {
+                Color32::from_rgb(119, 25, 170)
+            }
+        }
+        // PDF — red
+        "pdf" => {
+            if is_dark {
+                Color32::from_rgb(242, 107, 116)
+            } else {
+                Color32::from_rgb(200, 35, 51)
+            }
+        }
+        _ => default_color,
     }
 }
 
@@ -916,6 +1023,37 @@ mod tests {
             entry_icon(&make_entry("data.bin", false)).unicode(),
             Icon::File.unicode()
         );
+        // MS Office icons & brand colors
+        assert_eq!(
+            entry_icon(&make_entry("report.docx", false)).unicode(),
+            Icon::FileText.unicode()
+        );
+        assert_eq!(
+            entry_icon(&make_entry("budget.xlsx", false)).unicode(),
+            Icon::FileSpreadsheet.unicode()
+        );
+        assert_eq!(
+            entry_icon(&make_entry("slides.pptx", false)).unicode(),
+            Icon::Presentation.unicode()
+        );
+        let word_c = entry_icon_color(
+            &make_entry("report.docx", false),
+            ThemeMode::Light,
+            Color32::BLACK,
+        );
+        let excel_c = entry_icon_color(
+            &make_entry("budget.xlsx", false),
+            ThemeMode::Light,
+            Color32::BLACK,
+        );
+        let ppt_c = entry_icon_color(
+            &make_entry("slides.pptx", false),
+            ThemeMode::Light,
+            Color32::BLACK,
+        );
+        assert!(word_c.b() > word_c.r());
+        assert!(excel_c.g() > excel_c.r() && excel_c.g() > excel_c.b());
+        assert!(ppt_c.r() > ppt_c.g() && ppt_c.g() > ppt_c.b());
     }
 
     #[test]

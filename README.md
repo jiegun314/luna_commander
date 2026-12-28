@@ -118,6 +118,15 @@ Prebuilt **macOS (`.app`)** and **Windows (`x86_64`)** archives are built automa
 
 ## Changelog
 
+### v0.2.4
+- **Added**:
+  - **Refined File Icons & MS Office Brand Colors**: Added distinct Lucide icons and light/dark-aware brand colors for Word (blue), Excel / spreadsheets (green), PowerPoint / presentations (orange), Access / databases (burgundy), Outlook / mail (sky blue), OneNote (purple), PDF (red), shell scripts (`Terminal`), config files (`Settings`), executables (`AppWindow`), and fonts (`Type`) across all 4 view modes (`Details`, `List`, `Large Icons`, `Cards`).
+  - **Windows Native OLE Drag-Out (`DoDragDrop`)**: Implemented pure-Rust Windows COM `IDataObject` / `IDropSource` (`CF_HDROP` UTF-16 `DROPFILES`) so files can be dragged directly out of Luna Commander to Explorer and other Windows apps (supporting both Copy and Move).
+- **Fixed**:
+  - **Windows Light-Mode Zebra Striping**: Increased contrast between `pane_bg` (`#FFFFFF`) and `zebra_bg` (`#F1F2F6`) / `inactive_pane_bg` (`#F4F5F8`) so alternating row stripes are clearly visible on Windows displays.
+  - **Windows Quick Launch App Icons**: Added STA COM initialization (`CoInitializeEx(COINIT_APARTMENTTHREADED)` / `CoUninitialize`), `SHGFI_USEFILEATTRIBUTES` fallback, and proper `hbm_mask` height handling in `extract_app_icon_rgba` to fix intermittent missing icons on worker threads.
+  - **Cross-Pane Drag-and-Drop in All View Modes**: Wired `BeginDragCandidate` (`Sense::click_and_drag`) and folder drop-target highlighting into `List`, `Large Icons`, and `Cards` views (previously only available in `Details` mode).
+
 ### v0.2.3
 - **Added**:
   - **Complete English / Chinese Localization (`i18n`)**: Added zero-dependency `src/ui/i18n.rs` with live language switching in `Configuration → Language` (defaults to `中文 (简体)`). Translated menus, toolbars, function key bar, sidebar sections & system locations, path bar tooltips, search panel, preview panel, About/Tech Stack, update status messages, Preview & Media Settings, Shortcuts Help, Properties, and all file operation dialogs.

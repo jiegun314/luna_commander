@@ -148,8 +148,8 @@ pub fn palette_with_accent(mode: ThemeMode, accent: AccentColor) -> ThemePalette
         ThemeMode::Light => ThemePalette {
             window_bg: Color32::from_rgb(245, 245, 247),
             pane_bg: Color32::from_rgb(255, 255, 255),
-            inactive_pane_bg: Color32::from_rgb(250, 250, 252),
-            zebra_bg: Color32::from_rgb(250, 250, 252),
+            inactive_pane_bg: Color32::from_rgb(244, 245, 248),
+            zebra_bg: Color32::from_rgb(241, 242, 246),
             active_border: accent_border,
             inactive_border: Color32::from_black_alpha(18),
             text_primary: Color32::from_rgb(29, 29, 31),

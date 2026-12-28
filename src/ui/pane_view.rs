@@ -898,21 +898,81 @@ pub fn render_pane(
                     let (click_cmd, click_shift) =
                         ui.input(|i| (i.modifiers.command, i.modifiers.shift));
                     if tab.view_mode != ViewMode::Details {
-                        render_alt_view_mode(
+                        let alt_drag_start = render_alt_view_mode(
                             ui,
                             side,
                             tab,
                             is_active,
                             opp_in_archive,
                             modal_open,
+                            tab.archive_location.is_some(),
                             &pal,
                             font_size,
                             scroll_to,
                             click_cmd,
                             click_shift,
+                            pointer_pos,
+                            primary_pressed,
+                            cfg.drag_drop,
                             cfg.thumbnails,
+                            &mut hovered_folder_drop,
                             &mut actions,
                         );
+                        if let Some((drag_row_idx, press_pos, visible_row_centers)) = alt_drag_start
+                            && let Some(pressed_entry) = tab.visible_entry(drag_row_idx)
+                            && pressed_entry.name != ".."
+                        {
+                            let items = if tab.selected_paths.contains(&pressed_entry.path) {
+                                let mut list = Vec::new();
+                                let mut seen = std::collections::HashSet::new();
+                                for (path, name, is_dir, center) in &visible_row_centers {
+                                    if tab.selected_paths.contains(path)
+                                        && seen.insert(path.clone())
+                                    {
+                                        list.push(DragItemPreview {
+                                            path: path.clone(),
+                                            name: name.clone(),
+                                            is_dir: *is_dir,
+                                            origin_pos: *center,
+                                        });
+                                    }
+                                }
+                                for entry in &tab.entries {
+                                    if entry.name != ".."
+                                        && tab.selected_paths.contains(&entry.path)
+                                        && seen.insert(entry.path.clone())
+                                    {
+                                        list.push(DragItemPreview {
+                                            path: entry.path.clone(),
+                                            name: format_entry_name(entry),
+                                            is_dir: entry.is_dir,
+                                            origin_pos: press_pos,
+                                        });
+                                    }
+                                }
+                                list
+                            } else {
+                                let origin = visible_row_centers
+                                    .iter()
+                                    .find(|(p, _, _, _)| p == &pressed_entry.path)
+                                    .map_or(press_pos, |(_, _, _, c)| *c);
+                                vec![DragItemPreview {
+                                    path: pressed_entry.path.clone(),
+                                    name: format_entry_name(pressed_entry),
+                                    is_dir: pressed_entry.is_dir,
+                                    origin_pos: origin,
+                                }]
+                            };
+                            if !items.is_empty() {
+                                actions.push(PaneViewAction::BeginDragCandidate {
+                                    side,
+                                    tab_id: tab.id,
+                                    source_dir: tab.current_path.clone(),
+                                    press_pos,
+                                    items,
+                                });
+                            }
+                        }
                         return;
                     }
                     let table_width_key = ui.available_width().round() as i32;
@@ -1038,6 +1098,19 @@ pub fn render_pane(
                                 let is_parent = entry.name == "..";
 
                                 let item_icon = entry_icon(entry);
+                                let item_icon_color = if matches!(
+                                    visual_state,
+                                    RowVisualState::SelectedOnly
+                                        | RowVisualState::CursorAndSelected
+                                ) {
+                                    text_color
+                                } else {
+                                    crate::ui::icons::entry_icon_color(
+                                        entry,
+                                        cfg.theme_mode,
+                                        text_color,
+                                    )
+                                };
                                 let mut name_cell_rect = egui::Rect::NOTHING;
                                 let editing_this_row = inline_rename.as_ref().is_some_and(|r| {
                                     r.pane == side && r.tab_id == tab.id && r.from == entry.path
@@ -1053,7 +1126,7 @@ pub fn render_pane(
                                                 egui::Label::new(icon_colored(
                                                     item_icon,
                                                     icon_size,
-                                                    text_color,
+                                                    item_icon_color,
                                                 ))
                                                 .selectable(false),
                                             );
@@ -1781,6 +1854,8 @@ fn build_folder_tab_contour(
     pts
 }
 
+type AltViewDragStart = Option<(usize, [f32; 2], Vec<(PathBuf, String, bool, [f32; 2])>)>;
+
 /// Renders virtualized `List`, `LargeIcons`, or `Cards` view mode inside a pane.
 #[allow(clippy::too_many_arguments)]
 fn render_alt_view_mode(
@@ -1790,14 +1865,19 @@ fn render_alt_view_mode(
     is_active: bool,
     opp_in_archive: bool,
     modal_open: bool,
+    in_archive: bool,
     pal: &crate::ui::theme::ThemePalette,
     font_size: f32,
     scroll_to: Option<usize>,
     click_cmd: bool,
     click_shift: bool,
+    pointer_pos: Option<egui::Pos2>,
+    primary_pressed: bool,
+    drag_drop: Option<&DragDropState>,
     thumbnails: Option<&std::collections::HashMap<PathBuf, (egui::TextureHandle, egui::Vec2)>>,
+    hovered_folder_drop: &mut Option<(egui::Rect, PathBuf, String)>,
     actions: &mut Vec<PaneViewAction>,
-) {
+) -> AltViewDragStart {
     let row_count = tab.visible_len();
     let avail_w = ui.available_width().max(120.0);
     let view_mode = tab.view_mode;
@@ -1814,7 +1894,7 @@ fn render_alt_view_mode(
             let cols = ((avail_w + 8.0) / (card_w + 8.0)).floor().max(1.0) as usize;
             (cols, 58.0, 8.0, 8.0)
         }
-        ViewMode::Details => return,
+        ViewMode::Details => return None,
     };
 
     let grid_rows = if row_count == 0 {
@@ -1833,6 +1913,9 @@ fn render_alt_view_mode(
         scroll = scroll.vertical_scroll_offset((target_row as f32 * stride_h - stride_h).max(0.0));
     }
 
+    let mut pending_drag_row: Option<(usize, [f32; 2])> = None;
+    let mut visible_row_centers: Vec<(PathBuf, String, bool, [f32; 2])> = Vec::new();
+
     scroll.show_rows(ui, stride_h, grid_rows, |ui, row_range| {
         let cell_w = ((avail_w - gap_x * (cols.saturating_sub(1) as f32)) / cols as f32).max(60.0);
         for grid_row in row_range {
@@ -1844,8 +1927,44 @@ fn render_alt_view_mode(
                     let Some(entry) = tab.visible_entry(row_idx).cloned() else {
                         break;
                     };
-                    let (item_rect, resp) =
-                        ui.allocate_exact_size(egui::vec2(cell_w, item_row_h), Sense::click());
+                    let (item_rect, resp) = ui.allocate_exact_size(
+                        egui::vec2(cell_w, item_row_h),
+                        Sense::click_and_drag(),
+                    );
+                    let is_parent = entry.name == "..";
+                    let entry_name_for_drag = format_entry_name(&entry);
+                    let item_center = [item_rect.center().x, item_rect.center().y];
+                    if !is_parent {
+                        visible_row_centers.push((
+                            entry.path.clone(),
+                            entry_name_for_drag.clone(),
+                            entry.is_dir,
+                            item_center,
+                        ));
+                    }
+                    if !modal_open
+                        && !in_archive
+                        && !is_parent
+                        && drag_drop.is_none()
+                        && !click_cmd
+                        && !click_shift
+                        && primary_pressed
+                        && resp.hovered()
+                    {
+                        let p = pointer_pos.map_or(item_center, |pos| [pos.x, pos.y]);
+                        pending_drag_row = Some((row_idx, p));
+                    }
+                    if let Some(drag) = drag_drop
+                        && drag.active
+                        && entry.is_dir
+                        && !is_parent
+                        && !in_archive
+                        && pointer_pos.is_some_and(|p| item_rect.contains(p))
+                        && is_valid_drop_target(&drag.items, &entry.path)
+                    {
+                        *hovered_folder_drop =
+                            Some((item_rect, entry.path.clone(), entry_name_for_drag));
+                    }
                     let is_cursor = row_idx == tab.cursor_index;
                     let is_selected = tab.selected_paths.contains(&entry.path);
                     let visual_state = classify_row_state(is_cursor, is_selected);
@@ -1911,6 +2030,19 @@ fn render_alt_view_mode(
                         }
 
                         let icon = entry_icon(&entry);
+                        let alt_theme_mode = if ui.visuals().dark_mode {
+                            ThemeMode::Dark
+                        } else {
+                            ThemeMode::Light
+                        };
+                        let icon_color = if matches!(
+                            visual_state,
+                            RowVisualState::SelectedOnly | RowVisualState::CursorAndSelected
+                        ) {
+                            fg
+                        } else {
+                            crate::ui::icons::entry_icon_color(&entry, alt_theme_mode, fg)
+                        };
                         let name = format_entry_name(&entry);
                         let size_text = format_entry_size(&entry);
 
@@ -1921,7 +2053,7 @@ fn render_alt_view_mode(
                                     item_rect,
                                     icon,
                                     (font_size + 1.5).clamp(13.0, 18.0),
-                                    fg,
+                                    icon_color,
                                     &name,
                                     font_size,
                                     fg,
@@ -2010,13 +2142,13 @@ fn render_alt_view_mode(
                                     let icon_galley = painter.layout_no_wrap(
                                         icon.unicode().to_string(),
                                         egui::FontId::new(40.0, crate::ui::icons::lucide_family()),
-                                        fg,
+                                        icon_color,
                                     );
                                     let icon_pos = egui::pos2(
                                         item_rect.center().x - icon_galley.size().x * 0.5,
                                         thumb_box.center().y - icon_galley.size().y * 0.5,
                                     );
-                                    painter.galley(icon_pos, icon_galley, fg);
+                                    painter.galley(icon_pos, icon_galley, icon_color);
                                 }
 
                                 let mut name_job = egui::text::LayoutJob::single_section(
@@ -2051,12 +2183,12 @@ fn render_alt_view_mode(
                                 painter.rect_filled(
                                     icon_box,
                                     egui::CornerRadius::same(7),
-                                    fg.gamma_multiply(0.14),
+                                    icon_color.gamma_multiply(0.14),
                                 );
                                 let icon_galley = painter.layout_no_wrap(
                                     icon.unicode().to_string(),
                                     egui::FontId::new(18.0, crate::ui::icons::lucide_family()),
-                                    fg,
+                                    icon_color,
                                 );
                                 let icon_cy = if icon_galley.mesh_bounds.is_positive() {
                                     icon_galley.mesh_bounds.center().y
@@ -2069,7 +2201,7 @@ fn render_alt_view_mode(
                                         icon_box.center().y - icon_cy,
                                     ),
                                     icon_galley,
-                                    fg,
+                                    icon_color,
                                 );
 
                                 let text_left = icon_box.right() + 10.0;
@@ -2182,6 +2314,8 @@ fn render_alt_view_mode(
             }
         }
     });
+
+    pending_drag_row.map(|(row, pos)| (row, pos, visible_row_centers))
 }
 
 fn context_menu_action(
