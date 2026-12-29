@@ -519,10 +519,18 @@ pub fn read_network_info() -> NetworkInfo {
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        let out = std::process::Command::new("ipconfig")
-            .arg("/all")
+        // Force UTF-8 output (code page 65001) so localized labels such as Chinese
+        // `子网掩码` / `默认网关` / `DNS 服务器` are not garbled by CP936/GBK bytes.
+        let out = std::process::Command::new("cmd")
+            .args(["/d", "/s", "/c", "chcp 65001 >nul && ipconfig /all"])
             .creation_flags(CREATE_NO_WINDOW)
-            .output();
+            .output()
+            .or_else(|_| {
+                std::process::Command::new("ipconfig")
+                    .arg("/all")
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .output()
+            });
         match out {
             Ok(o) => {
                 let text = String::from_utf8_lossy(&o.stdout);
@@ -740,12 +748,13 @@ fn parse_windows_ipconfig(output: &str) -> NetworkInfo {
     let mut cur = NetworkInfo::default();
     let mut has_ip = false;
     let mut in_dns = false;
+    let mut in_gateway = false;
     let mut dns_list: Vec<String> = Vec::new();
 
     let flush = |best: &mut Option<NetworkInfo>, cur: &mut NetworkInfo, has_ip: bool, dns_list: &mut Vec<String>| {
         if has_ip {
             if !dns_list.is_empty() {
-                cur.dns = dns_list.iter().take(2).cloned().collect::<Vec<_>>().join(", ");
+                cur.dns = dns_list.iter().take(4).cloned().collect::<Vec<_>>().join(", ");
             }
             let cur_has_gw = cur.gateway != "-";
             let replace = match best {
@@ -765,15 +774,18 @@ fn parse_windows_ipconfig(output: &str) -> NetworkInfo {
             flush(&mut best, &mut cur, has_ip, &mut dns_list);
             has_ip = false;
             in_dns = false;
+            in_gateway = false;
             continue;
         }
         let trimmed = line.trim();
         if trimmed.is_empty() {
             in_dns = false;
+            in_gateway = false;
             continue;
         }
         if let Some((key, val)) = trimmed.split_once(':') {
             in_dns = false;
+            in_gateway = false;
             let k = key.trim();
             if k.contains("IPv4") {
                 if let Some(ip) = extract_ipv4_token(val) {
@@ -785,16 +797,28 @@ fn parse_windows_ipconfig(output: &str) -> NetworkInfo {
                     cur.subnet_mask = mask;
                 }
             } else if k.contains("Default Gateway") || k.contains("默认网关") {
+                in_gateway = true;
                 if let Some(gw) = extract_ipv4_token(val) {
                     cur.gateway = gw;
                 }
-            } else if k.contains("DNS Servers") || k.contains("DNS 服务器") {
+            } else if k.contains("DNS Servers")
+                || k.contains("DNS 服务器")
+                || (k.contains("DNS")
+                    && !k.contains("Suffix")
+                    && !k.contains("后缀")
+                    && !k.contains("Dynamic")
+                    && !k.contains("动态"))
+            {
                 in_dns = true;
                 if let Some(dns) = extract_ipv4_token(val)
                     && !dns_list.contains(&dns)
                 {
                     dns_list.push(dns);
                 }
+            }
+        } else if in_gateway && cur.gateway == "-" {
+            if let Some(gw) = extract_ipv4_token(trimmed) {
+                cur.gateway = gw;
             }
         } else if in_dns
             && let Some(dns) = extract_ipv4_token(trimmed)

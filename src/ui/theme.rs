@@ -314,6 +314,7 @@ pub fn apply_theme(ctx: &egui::Context, mode: ThemeMode, accent: AccentColor) {
     visuals.window_fill = p.window_bg;
     visuals.panel_fill = p.window_bg;
     visuals.faint_bg_color = p.zebra_bg;
+    visuals.table.stripe_fill = Some(p.zebra_bg);
     visuals.selection.bg_fill = p.cursor_bg;
     visuals.selection.stroke = egui::Stroke::new(1.5, p.accent_cursor_stroke);
     visuals.widgets.noninteractive.fg_stroke.color = p.text_primary;

@@ -726,33 +726,99 @@ pub fn render_pane(
                                             ),
                                             egui::Layout::left_to_right(Align::Center),
                                             |ui| {
+                                                let seg_font = egui::FontId::proportional(12.0);
+                                                let pad_x = 4.0;
                                                 for (idx, seg) in segments.iter().enumerate() {
                                                     if idx > 0 {
-                                                        ui.add(
-                                                            egui::Label::new(
-                                                                icon_rich_text(
-                                                                    Icon::ChevronRight,
-                                                                    13.0,
-                                                                )
-                                                                .weak(),
-                                                            )
-                                                            .selectable(false),
+                                                        let chev_galley = ui.painter().layout_no_wrap(
+                                                            Icon::ChevronRight.unicode().to_string(),
+                                                            egui::FontId::new(
+                                                                11.0,
+                                                                crate::ui::icons::lucide_family(),
+                                                            ),
+                                                            pal.text_secondary.gamma_multiply(0.75),
                                                         );
+                                                        let (chev_rect, _) = ui.allocate_exact_size(
+                                                            egui::vec2(
+                                                                chev_galley.size().x,
+                                                                COMPACT_ICON_BUTTON_SIZE,
+                                                            ),
+                                                            egui::Sense::hover(),
+                                                        );
+                                                        if ui.is_rect_visible(chev_rect) {
+                                                            let cy = if chev_galley
+                                                                .mesh_bounds
+                                                                .is_positive()
+                                                            {
+                                                                chev_galley.mesh_bounds.center().y
+                                                            } else {
+                                                                chev_galley.size().y * 0.5
+                                                            };
+                                                            ui.painter().galley(
+                                                                egui::pos2(
+                                                                    chev_rect.left(),
+                                                                    chev_rect.center().y - cy,
+                                                                ),
+                                                                chev_galley,
+                                                                pal.text_secondary
+                                                                    .gamma_multiply(0.75),
+                                                            );
+                                                        }
                                                     }
                                                     let is_current = idx == last_idx;
-                                                    let text = if is_current {
-                                                        RichText::new(&seg.label)
-                                                            .strong()
-                                                            .color(pal.text_primary)
+                                                    let seg_fg = if is_current {
+                                                        pal.text_primary
                                                     } else {
-                                                        RichText::new(&seg.label)
-                                                            .color(pal.text_secondary)
+                                                        pal.text_secondary
                                                     };
-                                                    let resp = ui
-                                                        .add(
-                                                            egui::Button::new(text)
-                                                                .min_size(egui::vec2(0.0, 18.0)),
-                                                        )
+                                                    let text_galley = ui.painter().layout_no_wrap(
+                                                        seg.label.clone(),
+                                                        seg_font.clone(),
+                                                        seg_fg,
+                                                    );
+                                                    let btn_w =
+                                                        (text_galley.size().x + pad_x * 2.0).ceil();
+                                                    let (btn_rect, resp) = ui.allocate_exact_size(
+                                                        egui::vec2(btn_w, 20.0),
+                                                        egui::Sense::click(),
+                                                    );
+                                                    if ui.is_rect_visible(btn_rect) {
+                                                        if resp.hovered() {
+                                                            ui.painter().rect(
+                                                                btn_rect,
+                                                                egui::CornerRadius::same(4),
+                                                                seg_hover_bg,
+                                                                egui::Stroke::new(
+                                                                    1.0,
+                                                                    pal.accent_border,
+                                                                ),
+                                                                egui::StrokeKind::Inside,
+                                                            );
+                                                        }
+                                                        let text_cy =
+                                                            crate::ui::icons::text_optical_center_y(
+                                                                ui,
+                                                                seg_font.clone(),
+                                                                &seg.label,
+                                                            );
+                                                        let text_pos = egui::pos2(
+                                                            btn_rect.left() + pad_x,
+                                                            btn_rect.center().y - text_cy,
+                                                        );
+                                                        ui.painter().galley(
+                                                            text_pos,
+                                                            text_galley.clone(),
+                                                            seg_fg,
+                                                        );
+                                                        if is_current {
+                                                            ui.painter().galley(
+                                                                text_pos + egui::vec2(0.4, 0.0),
+                                                                text_galley,
+                                                                seg_fg.gamma_multiply(0.55),
+                                                            );
+                                                        }
+                                                    }
+                                                    let resp = resp
                                                         .on_hover_cursor(
                                                             egui::CursorIcon::PointingHand,
                                                         )
@@ -885,9 +951,13 @@ pub fn render_pane(
                     ui.spacing_mut().item_spacing.y = 0.0;
                     let row_count = tab.visible_len();
                     let header_height = 24.0;
-                    let body_height = (table_height - header_height - 4.0).max(0.0);
-                    let min_filler_rows = (body_height / row_height).floor().max(0.0) as usize;
-                    let total_rows = row_count.max(min_filler_rows);
+                    // Account for egui_extras TableBuilder's internal vertical padding per row
+                    // so filler rows never exceed the viewport or trigger a spurious scrollbar.
+                    let body_height = (table_height - header_height - 24.0).max(0.0);
+                    let row_stride = row_height + 4.0;
+                    let visible_capacity = (body_height / row_stride).floor().max(0.0) as usize;
+                    let needs_vscroll = row_count > visible_capacity;
+                    let total_rows = row_count.max(visible_capacity);
                     let scroll_to = if tab.scroll_to_cursor {
                         tab.scroll_to_cursor = false;
                         Some(tab.cursor_index)
@@ -986,6 +1056,12 @@ pub fn render_pane(
                         ))
                         .striped(true)
                         .resizable(true)
+                        .vscroll(true)
+                        .scroll_bar_visibility(if needs_vscroll {
+                            egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded
+                        } else {
+                            egui::scroll_area::ScrollBarVisibility::AlwaysHidden
+                        })
                         .sense(Sense::click_and_drag())
                         .cell_layout(egui::Layout::left_to_right(Align::Center))
                         .column(Column::remainder().at_least(120.0))
@@ -994,7 +1070,9 @@ pub fn render_pane(
                         .column(Column::initial(column_widths.modified).at_least(80.0))
                         .min_scrolled_height(0.0);
 
-                    if let Some(row_idx) = scroll_to
+                    if !needs_vscroll {
+                        table = table.vertical_scroll_offset(0.0);
+                    } else if let Some(row_idx) = scroll_to
                         && row_count > 0
                     {
                         table = table.scroll_to_row(row_idx.min(row_count - 1), None);

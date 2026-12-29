@@ -118,6 +118,13 @@ Prebuilt **macOS (`.app`)** and **Windows (`x86_64`)** archives are built automa
 
 ## Changelog
 
+### v0.2.5
+- **Fixed**:
+  - **Table Zebra Striping (`egui 0.38`)**: Explicitly set `visuals.table.stripe_fill = Some(p.zebra_bg)` alongside `faint_bg_color` so alternating row stripes render cleanly in both light and dark modes across Windows, macOS, and Linux.
+  - **Spurious Vertical Scrollbar on Short Directories**: Accounted for `egui_extras::TableBuilder` internal row padding when sizing filler rows, hid the vertical scrollbar and pinned scroll offset to `0.0` when all rows fit within one screen (preventing top rows from scrolling out of view), while keeping `vscroll(true)` so panes never overflow into the bottom status bar.
+  - **Compact & Optically Centered Breadcrumbs**: Switched breadcrumb path segments to compact `12px` proportional text with tighter padding and `11px` `ChevronRight` separators, vertically centered via `text_optical_center_y` and `mesh_bounds.center().y`.
+  - **Windows Network Info Parsing**: Forced UTF-8 output (`chcp 65001 >nul && ipconfig /all` with `CREATE_NO_WINDOW`) so localized Chinese Windows labels (`子网掩码`, `默认网关`, `DNS 服务器`) decode cleanly instead of garbling under CP936/GBK, added multi-line IPv4 gateway fallback after IPv6 link-local entries, and broadened DNS server line matching.
+
 ### v0.2.4
 - **Added**:
   - **Refined File Icons & MS Office Brand Colors**: Added distinct Lucide icons and light/dark-aware brand colors for Word (blue), Excel / spreadsheets (green), PowerPoint / presentations (orange), Access / databases (burgundy), Outlook / mail (sky blue), OneNote (purple), PDF (red), shell scripts (`Terminal`), config files (`Settings`), executables (`AppWindow`), and fonts (`Type`) across all 4 view modes (`Details`, `List`, `Large Icons`, `Cards`).
