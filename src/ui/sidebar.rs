@@ -256,18 +256,6 @@ pub fn render_sidebar(ui: &mut egui::Ui, state: &mut AppState) -> Vec<SidebarAct
                                     );
                                     actions.push(SidebarAction::HoverQuickAppsDrop);
                                 }
-                                ui.add_space(8.0);
-                                render_section(
-                                    ui,
-                                    crate::ui::i18n::t(ui.ctx(), "位置", "Locations"),
-                                    &mut state.sidebar.locations_expanded,
-                                    &state.sidebar.sections.locations,
-                                    active_path.as_deref(),
-                                    modal_open,
-                                    false,
-                                    pal.accent_primary,
-                                    &mut actions,
-                                );
                             });
                     },
                 );
@@ -293,6 +281,7 @@ fn localize_sidebar_entry_label<'a>(ctx: &egui::Context, label: &'a str) -> &'a 
         "iCloud 云盘" => "iCloud Drive",
         "应用程序" => "Applications",
         "外接卷" => "Volumes",
+        "挂载点" => "Mounts",
         "应用数据" => "App Data",
         other => other,
     }

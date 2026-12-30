@@ -307,9 +307,9 @@ pub fn modal_style(mode: ThemeMode, accent: AccentColor) -> ModalStyle {
 pub fn apply_theme(ctx: &egui::Context, mode: ThemeMode, accent: AccentColor) {
     ctx.data_mut(|d| d.insert_temp(egui::Id::unique("luna_accent_color"), accent));
     let p = palette_with_accent(mode, accent);
-    let mut visuals = match mode {
-        ThemeMode::Dark => Visuals::dark(),
-        ThemeMode::Light => Visuals::light(),
+    let (egui_theme, mut visuals) = match mode {
+        ThemeMode::Dark => (egui::Theme::Dark, Visuals::dark()),
+        ThemeMode::Light => (egui::Theme::Light, Visuals::light()),
     };
     visuals.window_fill = p.window_bg;
     visuals.panel_fill = p.window_bg;
@@ -318,9 +318,11 @@ pub fn apply_theme(ctx: &egui::Context, mode: ThemeMode, accent: AccentColor) {
     visuals.selection.bg_fill = p.cursor_bg;
     visuals.selection.stroke = egui::Stroke::new(1.5, p.accent_cursor_stroke);
     visuals.widgets.noninteractive.fg_stroke.color = p.text_primary;
-    ctx.set_visuals(visuals);
-
+    // Pin egui's active theme so Windows OS dark/light preference never swaps visuals out from under us.
+    ctx.set_theme(egui_theme);
+    ctx.set_visuals_of(egui_theme, visuals.clone());
     ctx.all_styles_mut(|style| {
+        style.visuals = visuals.clone();
         style.spacing.item_spacing = egui::vec2(6.0, 4.0);
         style.spacing.button_padding = egui::vec2(8.0, 4.0);
     });

@@ -1113,7 +1113,6 @@ impl FileManagerApp {
                     .sections
                     .quick_access
                     .iter()
-                    .chain(self.state.sidebar.sections.locations.iter())
                     .map(|e| (e.label.clone(), e.path.clone()))
                     .collect();
                 let favorites: Vec<(String, PathBuf)> = self

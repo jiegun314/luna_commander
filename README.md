@@ -118,6 +118,12 @@ Prebuilt **macOS (`.app`)** and **Windows (`x86_64`)** archives are built automa
 
 ## Changelog
 
+### v0.2.6
+- **Changed**:
+  - **Unified Sidebar Navigation**: Merged `Locations` (`位置`) into `Quick Access` (`快捷导航`), streamlining the sidebar into 3 clean groups (`Quick Access`, `Favorites`, `Quick Launch`) ordered `Home` → `Computer` → `Applications` → `Volumes / Mounts` → `App Data`.
+- **Fixed**:
+  - **Active Light-Mode Table Zebra Striping (`egui 0.38`)**: Pinned `egui`'s active theme via `ctx.set_theme(...)`, synced `style.visuals` across theme slots in `apply_theme`, and explicitly enforced `faint_bg_color` / `table.stripe_fill` before `TableBuilder` so Windows OS dark/light preference can no longer override alternating row stripes (covered by new regression test `active_light_pane_always_paints_zebra_stripes`).
+
 ### v0.2.5
 - **Fixed**:
   - **Table Zebra Striping (`egui 0.38`)**: Explicitly set `visuals.table.stripe_fill = Some(p.zebra_bg)` alongside `faint_bg_color` so alternating row stripes render cleanly in both light and dark modes across Windows, macOS, and Linux.

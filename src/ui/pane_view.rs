@@ -1045,6 +1045,8 @@ pub fn render_pane(
                         }
                         return;
                     }
+                    ui.visuals_mut().faint_bg_color = pal.zebra_bg;
+                    ui.visuals_mut().table.stripe_fill = Some(pal.zebra_bg);
                     let table_width_key = ui.available_width().round() as i32;
                     let mut table = TableBuilder::new(ui)
                         .id_salt((
@@ -3084,5 +3086,74 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn active_light_pane_always_paints_zebra_stripes() {
+        let ctx = egui::Context::default();
+        ctx.set_fonts(build_font_definitions(&[]));
+        // Simulate Windows reporting dark OS theme while the app uses Light mode.
+        ctx.set_theme(egui::Theme::Dark);
+        crate::ui::theme::apply_theme(&ctx, ThemeMode::Light, AccentColor::SystemBlue);
+
+        let pal = palette_with_accent(ThemeMode::Light, AccentColor::SystemBlue);
+        let mut pane = crate::state::pane::PaneState::new(1, PathBuf::from("/tmp"));
+        pane.active_tab_mut().entries = (0..6)
+            .map(|i| DirEntryInfo {
+                name: format!("file_{i}.txt"),
+                path: PathBuf::from(format!("/tmp/file_{i}.txt")),
+                is_dir: false,
+                is_symlink: false,
+                is_hidden: false,
+                size: Some(123),
+                modified: None,
+                metadata_error: None,
+            })
+            .collect();
+        pane.active_tab_mut().is_loading = false;
+        let mut inline_rename = None;
+        let widths = crate::state::persist::ColumnWidths::default();
+        let cfg = PaneRenderConfig {
+            is_active: true,
+            opp_in_archive: false,
+            modal_open: false,
+            column_widths: &widths,
+            column_reset_epoch: 0,
+            theme_mode: ThemeMode::Light,
+            accent_color: AccentColor::SystemBlue,
+            file_list_font_size: 13.0,
+            drag_drop: None,
+            thumbnails: None,
+        };
+
+        let mut saw_stripe = false;
+        for frame_idx in 0..2 {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(800.0, 500.0),
+                    )),
+                    time: Some(frame_idx as f64 * 0.016),
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        let _ = render_pane(ui, PaneSide::Left, &mut pane, &mut inline_rename, &cfg);
+                    });
+                },
+            );
+            out.textures_delta.clear();
+            if frame_idx == 1 {
+                saw_stripe = out.shapes.iter().any(|cs| {
+                    matches!(&cs.shape, egui::Shape::Rect(r) if r.fill == pal.zebra_bg)
+                });
+            }
+        }
+        assert!(
+            saw_stripe,
+            "expected TableBuilder to emit zebra stripe rects filled with {:?} in light mode",
+            pal.zebra_bg
+        );
     }
 }

@@ -267,7 +267,6 @@ pub struct SidebarState {
     pub quick_expanded: bool,
     pub favorites_expanded: bool,
     pub quick_apps_expanded: bool,
-    pub locations_expanded: bool,
     pub favorites_customized: bool,
 }
 
@@ -281,7 +280,6 @@ impl Default for SidebarState {
             quick_expanded: true,
             favorites_expanded: true,
             quick_apps_expanded: true,
-            locations_expanded: true,
             favorites_customized: false,
         }
     }

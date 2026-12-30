@@ -54,7 +54,6 @@ pub struct SidebarEntry {
 pub struct SidebarSections {
     pub quick_access: Vec<SidebarEntry>,
     pub favorites: Vec<SidebarEntry>,
-    pub locations: Vec<SidebarEntry>,
 }
 
 /// Builds platform-appropriate sidebar navigation paths without probing
@@ -70,7 +69,7 @@ pub fn build_sidebar_sections() -> SidebarSections {
     #[cfg(not(target_os = "windows"))]
     let root_path = PathBuf::from("/");
 
-    let quick_access = vec![
+    let mut quick_access = vec![
         SidebarEntry {
             label: "主页".to_string(),
             badge: "H".to_string(),
@@ -82,6 +81,49 @@ pub fn build_sidebar_sections() -> SidebarSections {
             path: root_path,
         },
     ];
+
+    #[cfg(target_os = "macos")]
+    {
+        quick_access.push(SidebarEntry {
+            label: "应用程序".to_string(),
+            badge: "A".to_string(),
+            path: PathBuf::from("/Applications"),
+        });
+        quick_access.push(SidebarEntry {
+            label: "外接卷".to_string(),
+            badge: "V".to_string(),
+            path: PathBuf::from("/Volumes"),
+        });
+    }
+    #[cfg(target_os = "windows")]
+    {
+        quick_access.push(SidebarEntry {
+            label: "应用程序".to_string(),
+            badge: "A".to_string(),
+            path: PathBuf::from(r"C:\Program Files"),
+        });
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        quick_access.push(SidebarEntry {
+            label: "应用程序".to_string(),
+            badge: "A".to_string(),
+            path: PathBuf::from("/usr/bin"),
+        });
+        quick_access.push(SidebarEntry {
+            label: "挂载点".to_string(),
+            badge: "V".to_string(),
+            path: PathBuf::from("/mnt"),
+        });
+    }
+
+    if let Some(proj) = directories::ProjectDirs::from("com", "lunacommander", "LunaCommander") {
+        quick_access.push(SidebarEntry {
+            label: "应用数据".to_string(),
+            badge: "⚙".to_string(),
+            path: proj.config_dir().to_path_buf(),
+        });
+    }
 
     #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
     let mut favorites = vec![
@@ -111,54 +153,9 @@ pub fn build_sidebar_sections() -> SidebarSections {
         });
     }
 
-    let mut locations = Vec::new();
-    #[cfg(target_os = "macos")]
-    {
-        locations.push(SidebarEntry {
-            label: "应用程序".to_string(),
-            badge: "A".to_string(),
-            path: PathBuf::from("/Applications"),
-        });
-        locations.push(SidebarEntry {
-            label: "外接卷".to_string(),
-            badge: "V".to_string(),
-            path: PathBuf::from("/Volumes"),
-        });
-    }
-    #[cfg(target_os = "windows")]
-    {
-        locations.push(SidebarEntry {
-            label: "应用程序".to_string(),
-            badge: "A".to_string(),
-            path: PathBuf::from(r"C:\Program Files"),
-        });
-    }
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        locations.push(SidebarEntry {
-            label: "应用程序".to_string(),
-            badge: "A".to_string(),
-            path: PathBuf::from("/usr/bin"),
-        });
-        locations.push(SidebarEntry {
-            label: "挂载点".to_string(),
-            badge: "V".to_string(),
-            path: PathBuf::from("/mnt"),
-        });
-    }
-
-    if let Some(proj) = directories::ProjectDirs::from("com", "lunacommander", "LunaCommander") {
-        locations.push(SidebarEntry {
-            label: "应用数据".to_string(),
-            badge: "⚙".to_string(),
-            path: proj.config_dir().to_path_buf(),
-        });
-    }
-
     SidebarSections {
         quick_access,
         favorites,
-        locations,
     }
 }
 
